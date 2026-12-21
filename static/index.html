@@ -15,7 +15,7 @@
 </head>
 <body>
 
-<!-- ═══════════════════════════════════════════════════════════════════ ONBOARDING -->
+<!-- ONBOARDING -->
 <div id="onboarding" class="screen active">
   <div class="ob-container">
     <div class="ob-header">
@@ -230,7 +230,7 @@
   </div>
 </div>
 
-<!-- ═══════════════════════════════════════════════════════════════════ DASHBOARD -->
+<!-- DASHBOARD -->
 <div id="dashboard" class="screen">
   <header class="dash-header">
     <div class="dash-logo">▣ PG Stock Analysis</div>
@@ -272,7 +272,7 @@
     </div>
   </div>
 
-  <!-- ─ Tab: Dashboard ──────────────────────────────────────────────── -->
+  <!-- Tab: Dashboard -->
   <div id="tab-dashboard" class="tab-content active">
     <div id="market-summary-wrap"></div>
     <div id="ai-query-bar" class="ai-query-bar" style="display:none">
@@ -286,7 +286,7 @@
     </div>
   </div>
 
-  <!-- ─ Tab: Signals ───────────────────────────────────────────────── -->
+  <!-- Tab: Signals -->
   <div id="tab-signals" class="tab-content">
     <div class="signals-header">
       <div class="signals-profile-bar">
@@ -309,7 +309,7 @@
     </div>
   </div>
 
-  <!-- ─ Tab: Portfolio ─────────────────────────────────────────────── -->
+  <!-- Tab: Portfolio -->
   <div id="tab-portfolio" class="tab-content">
     <div id="portfolio-summary" class="portfolio-summary"></div>
     <div class="portfolio-toolbar">
@@ -325,7 +325,7 @@
     </div>
   </div>
 
-  <!-- ─ Tab: Heatmap ──────────────────────────────────────────────── -->
+  <!-- Tab: Heatmap -->
   <div id="tab-heatmap" class="tab-content">
     <div class="heatmap-toolbar">
       <div class="heatmap-summary-text" id="heatmap-summary">—</div>
@@ -338,7 +338,7 @@
     <div id="heatmap-plot" style="width:100%;height:460px;display:none"></div>
   </div>
 
-  <!-- ─ Tab: Correlation ───────────────────────────────────────────── -->
+  <!-- Tab: Correlation -->
   <div id="tab-correlation" class="tab-content">
     <div class="heatmap-toolbar">
       <div style="font-size:11px;color:var(--text3)">60-day Pearson correlation of closing prices across your watchlist</div>
@@ -353,7 +353,7 @@
     </div>
   </div>
 
-  <!-- ─ Tab: Opt Signals ──────────────────────────────────────────── -->
+  <!-- Tab: Opt Signals -->
   <div id="tab-optsig" class="tab-content">
     <!-- Landing / quiz state -->
     <div id="optsig-landing" class="optsig-landing">
@@ -498,7 +498,7 @@
     </div>
   </div>
 
-  <!-- ─ Tab: Journal ───────────────────────────────────────────────── -->
+  <!-- Tab: Journal -->
   <div id="tab-journal" class="tab-content">
     <div class="journal-toolbar">
       <div class="journal-filters">
@@ -549,7 +549,7 @@
     </div>
   </div>
 
-  <!-- Status rail (signature element) -->
+  <!-- Status bar -->
   <div id="status-rail" class="status-rail">
     <div class="rail-session" id="rail-session"><span class="rail-dot"></span><span id="rail-session-text">—</span></div>
     <div class="rail-clock" id="rail-clock">--:--:-- ET</div>
@@ -560,7 +560,7 @@
   </div>
 </div>
 
-<!-- ═══════════════════════════════════════════════════════════════════ MODALS -->
+<!-- MODALS -->
 
 <!-- Widget Modal -->
 <div id="widget-modal" class="modal-overlay" onclick="closeModalOverlay(event,'widget-modal')">
@@ -900,7 +900,7 @@
   </div>
 </div>
 
-<!-- Signal Breakdown (explainability) Modal -->
+<!-- Signal Breakdown Modal -->
 <div id="signal-detail-modal" class="modal-overlay" onclick="closeModalOverlay(event,'signal-detail-modal')">
   <div class="modal-box modal-box-sm">
     <div class="modal-header">
@@ -940,7 +940,7 @@
       <button class="chart-tab-btn" id="chart-tab-btn-options" onclick="switchChartTab('options')">OPTIONS</button>
     </div>
 
-    <!-- ── CHART TAB ─────────────────────────────────────────────── -->
+    <!-- CHART TAB -->
     <div id="chart-tab-chart">
       <div id="chart-loading" class="chart-loading">
         <div class="loading-spinner"></div><span>Loading chart data...</span>
@@ -952,7 +952,7 @@
       </div>
     </div>
 
-    <!-- ── OPTIONS TAB ───────────────────────────────────────────── -->
+    <!-- OPTIONS TAB -->
     <div id="chart-tab-options" style="display:none">
 
       <!-- Options subtab navigation -->
@@ -962,7 +962,7 @@
         <button class="opt-subtab-btn"        id="opt-subtab-btn-quiz"       onclick="switchOptSubtab('quiz')">QUESTIONNAIRE</button>
       </div>
 
-      <!-- ── CHAIN subtab ──────────────────────────────────────── -->
+      <!-- CHAIN subtab -->
       <div id="opt-subtab-chain" style="display:flex">
         <!-- Summary metrics bar -->
         <div class="opt-summary-bar" id="opt-summary-bar">
@@ -989,7 +989,7 @@
         <div class="opt-disclaimer">Options data via Yahoo Finance · Delayed · For educational use only · Not financial advice</div>
       </div>
 
-      <!-- ── STRATEGIES subtab ─────────────────────────────────── -->
+      <!-- STRATEGIES subtab -->
       <div id="opt-subtab-strategies" style="display:none">
         <div class="os-filter-bar" id="os-filter-bar">
           <button class="os-filter-btn active" data-type="All"         onclick="filterOptStrategies('All')">All</button>
@@ -1004,7 +1004,7 @@
         </div>
       </div>
 
-      <!-- ── QUESTIONNAIRE subtab ──────────────────────────────── -->
+      <!-- QUESTIONNAIRE subtab -->
       <div id="opt-subtab-quiz" style="display:none">
         <div id="opt-quiz-body" class="opt-quiz-body"></div>
       </div>

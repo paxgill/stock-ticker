@@ -1,19 +1,7 @@
-"""
-Claude Fable 5 intelligence layer for PG Stock Analysis.
+"""AI summaries using the Claude API. Optional.
 
-Thin server-side wrapper around the Anthropic Messages API. Every feature here
-is OPTIONAL: when ANTHROPIC_API_KEY is unset (or any call fails / times out),
-the helpers return None and callers fall back to the existing rule-based
-behavior. Nothing here may crash a request or block page load.
-
-Design:
-  • One model only: claude-fable-5.
-  • Uses `requests` directly (no extra dependency).
-  • 10s timeout, wrapped in try/except.
-  • Optional response caching via hooks injected by app.py (the existing
-    FMPCache table); a `force` flag bypasses the cache for "regenerate".
-  • Token usage is logged to stdout per feature so cost is observable.
-  • Every rendered output ends with the one-line disclaimer (callers append it).
+With no ANTHROPIC_API_KEY, or if a call fails, these return None and the app
+uses the rule-based text instead. Nothing here should crash a request.
 """
 from __future__ import annotations
 
@@ -26,7 +14,7 @@ import requests
 
 try:
     from analysis import DISCLAIMER
-except Exception:  # pragma: no cover - analysis always importable in practice
+except Exception:  # pragma: no cover
     DISCLAIMER = ("Algorithmic output, not financial advice. "
                   "Do your own research before trading.")
 
@@ -34,13 +22,13 @@ MODEL = "claude-fable-5"
 _API_URL = "https://api.anthropic.com/v1/messages"
 _API_VERSION = "2023-06-01"
 _TIMEOUT = 10
-_AI_SYMBOL = "__ai__"          # FMPCache.symbol bucket for AI responses
+_AI_SYMBOL = "__ai__"          # symbol used for AI rows in the cache table
 
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
-# Cache hooks (set by app.py). Signatures:
-#   get_fn(symbol, endpoint, ttl_hours) -> data | None
-#   set_fn(symbol, endpoint, data) -> None
+# Cache functions, app.py sets these
+# get_fn(symbol, endpoint, ttl_hours) -> data or None
+# set_fn(symbol, endpoint, data)
 _cache_get = None
 _cache_set = None
 
@@ -55,7 +43,7 @@ def ai_enabled() -> bool:
 
 
 def with_disclaimer(text: str) -> str:
-    """Ensure a one-line disclaimer terminates any AI-rendered output."""
+    """Adds the disclaimer if it isn't already there"""
     if not text:
         return text
     if "not financial advice" in text.lower():
@@ -63,7 +51,7 @@ def with_disclaimer(text: str) -> str:
     return f"{text.rstrip()}\n\n{DISCLAIMER}"
 
 
-# ─── Low-level call ───────────────────────────────────────────────────────────
+# API call
 def _strip_fences(text: str) -> str:
     t = (text or "").strip()
     if t.startswith("```"):
@@ -105,9 +93,9 @@ def _request(system: str, user_text: str, max_tokens: int, feature: str) -> str 
 def call_fable(system: str, user_text: str, max_tokens: int = 512,
                cache_key: str | None = None, ttl_hours: float = 1.0,
                feature: str = "fable", force: bool = False) -> str | None:
-    """
-    Core helper. Returns the model's text, or None when AI is unavailable / fails.
-    Caches by `cache_key` (in the FMPCache table) unless `force` is set.
+    """Returns the model's text, or None if it failed or AI is off.
+
+    Uses the cache when cache_key is set, force skips it.
     """
     if not ai_enabled():
         return None
@@ -144,7 +132,7 @@ def _json_call(system: str, user_text: str, max_tokens: int, feature: str,
         return None
 
 
-# ─── Feature 1: Morning briefing ──────────────────────────────────────────────
+# Morning briefing
 def morning_briefing(payload: dict, force: bool = False) -> str | None:
     system = (
         "You are a markets desk assistant writing a brief morning note for one "
@@ -159,7 +147,7 @@ def morning_briefing(payload: dict, force: bool = False) -> str | None:
     return with_disclaimer(text) if text else None
 
 
-# ─── Feature 2: Signal explanation ────────────────────────────────────────────
+# Signal explanation
 def explain_signal(analysis: dict, force: bool = False) -> str | None:
     symbol = analysis.get("symbol", "?")
     signal = analysis.get("signal", "HOLD")
@@ -189,7 +177,7 @@ def explain_signal(analysis: dict, force: bool = False) -> str | None:
     return with_disclaimer(text) if text else None
 
 
-# ─── Feature 3: Journal review ────────────────────────────────────────────────
+# Journal review
 def journal_review(trades: list, force: bool = False) -> dict | None:
     system = (
         "You are reviewing one trader's own trade log to surface patterns for "
@@ -208,7 +196,7 @@ def journal_review(trades: list, force: bool = False) -> dict | None:
     return {"observations": obs, "disclaimer": DISCLAIMER}
 
 
-# ─── Feature 4: Natural-language watchlist query ──────────────────────────────
+# Watchlist questions
 def watchlist_query(query: str, candidates: list) -> dict | None:
     system = (
         "You filter a provided list of stocks to match a user's natural-language "
@@ -228,7 +216,7 @@ def watchlist_query(query: str, candidates: list) -> dict | None:
     return {"matches": matches, "disclaimer": DISCLAIMER}
 
 
-# ─── Feature 6: Scoreboard postmortem (Phase 6) ───────────────────────────────
+# Scoreboard explanation
 def scoreboard_postmortem(stats: dict, force: bool = False) -> str | None:
     system = (
         "You interpret a signal-accuracy scoreboard for one trader's watchlist. Use "
@@ -261,7 +249,7 @@ def timemachine_explain(payload: dict, symbol: str, as_of: str, force: bool = Fa
     return with_disclaimer(text) if text else None
 
 
-# ─── Feature 5: Backtest postmortem ───────────────────────────────────────────
+# Backtest explanation
 def backtest_postmortem(stats: dict, trades: list, force: bool = False) -> str | None:
     system = (
         "You explain the results of a hypothetical strategy backtest. Use ONLY the "

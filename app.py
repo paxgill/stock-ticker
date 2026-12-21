@@ -29,14 +29,14 @@ import scoreboard as sb
 import ai
 from narratives import fetch_index_data, generate_market_summary, generate_trade_description, generate_options_plan
 
-# ─── App / DB Setup ──────────────────────────────────────────────────────────
+# App and database setup
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 CORS(app)
 
-# Structured stdout logging (Railway/Render capture stdout)
+# Log to stdout
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -56,7 +56,7 @@ DATABASE_URL = os.environ.get(
     "DATABASE_URL",
     f"sqlite:///{os.path.join(DATA_DIR, 'terminal.db')}"
 )
-# Render / Railway provide postgres:// — SQLAlchemy needs postgresql://
+# Some hosts give postgres:// but SQLAlchemy needs postgresql://
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
@@ -65,7 +65,7 @@ app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 db.init_app(app)
 
 def _existing_columns(table_name: str) -> set:
-    """Column names for a table, dialect-aware (SQLite PRAGMA / Postgres catalog)."""
+    """Column names in a table"""
     try:
         insp = db.inspect(db.engine)
         return {c["name"] for c in insp.get_columns(table_name)}
@@ -73,23 +73,19 @@ def _existing_columns(table_name: str) -> set:
         return set()
 
 
-# Additive schema migrations applied at startup — no Alembic dependency.
-# Each entry is (table, column, column_ddl). New columns must be nullable or
-# carry a default so existing rows remain valid. Both SQLite and Postgres are
-# supported: we check the live column set first (inspector reads PRAGMA
-# table_info on SQLite, the information_schema on Postgres) and only ALTER when
-# the column is genuinely missing — which is effectively "ADD COLUMN IF NOT
-# EXISTS" on every dialect.
+# Columns added after the first deploy: (table, column, type)
+# They get added at startup if they're missing. New ones have to be
+# nullable or have a default so old rows still work.
 SCHEMA_MIGRATIONS = [
-    # Phase 2: profiles created from a research preset remember which one.
+    # preset the profile came from
     ("analysis_profiles", "preset_key", "VARCHAR(40)"),
-    # Phase 4: free-form tags on watchlist items.
+    # watchlist tags
     ("watchlist", "tags", "VARCHAR(255)"),
 ]
 
 
 def migrate_schema():
-    """Idempotently add any columns introduced after the initial deploy."""
+    """Adds any missing columns, safe to run every time"""
     for table, column, ddl in SCHEMA_MIGRATIONS:
         if column in _existing_columns(table):
             continue
@@ -103,7 +99,7 @@ def migrate_schema():
 with app.app_context():
     db.create_all()
     migrate_schema()
-    # Prune FMP cache rows older than 30 days to prevent unbounded growth
+    # Delete FMP cache rows older than 30 days
     try:
         cutoff = datetime.utcnow() - timedelta(days=30)
         FMPCache.query.filter(FMPCache.cached_at < cutoff).delete()
@@ -112,7 +108,7 @@ with app.app_context():
         db.session.rollback()
 
 
-# ─── Helpers ─────────────────────────────────────────────────────────────────
+# Helpers
 def fmt_vol(vol):
     if vol is None:
         return "N/A"
@@ -146,15 +142,15 @@ def get_active_profile_dict():
     return DEFAULT_PROFILE.copy()
 
 
-# ─── FMP Fundamentals ────────────────────────────────────────────────────────
+# FMP fundamentals
 FMP_API_KEY = os.environ.get("FMP_API_KEY", "")
 FMP_BASE    = "https://financialmodelingprep.com/api/v3"
 
-# ─── Finnhub News ─────────────────────────────────────────────────────────────
+# Finnhub news
 FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "")
 FINNHUB_BASE    = "https://finnhub.io/api/v1"
 
-# ─── Sector ETF Map ───────────────────────────────────────────────────────────
+# Sector ETFs
 SECTOR_ETFS = {
     "XLK":  "Technology",
     "XLF":  "Financials",
@@ -169,9 +165,9 @@ SECTOR_ETFS = {
     "XLC":  "Communication",
 }
 
-# ─── Strategy Presets ─────────────────────────────────────────────────────────
+# Strategy presets
 STRATEGY_PRESETS = [
-    # ── Trend ──────────────────────────────────────────────────────────────────
+    # Trend
     {
         "name": "Classic Balanced",
         "type": "Trend",
@@ -280,7 +276,7 @@ STRATEGY_PRESETS = [
         "momentum_days": 5,
         "max_trades_per_day": 5,
     },
-    # ── Mean Reversion ─────────────────────────────────────────────────────────
+    # Mean reversion
     {
         "name": "RSI Mean Reversion",
         "type": "Mean Reversion",
@@ -317,7 +313,7 @@ STRATEGY_PRESETS = [
         "momentum_days": 5,
         "max_trades_per_day": 3,
     },
-    # ── Calendar ───────────────────────────────────────────────────────────────
+    # Calendar
     {
         "name": "Earnings Season",
         "type": "Calendar",
@@ -354,7 +350,7 @@ STRATEGY_PRESETS = [
         "momentum_days": 20,
         "max_trades_per_day": 2,
     },
-    # ── TAA ────────────────────────────────────────────────────────────────────
+    # Tactical asset allocation
     {
         "name": "Conservative Long-Term",
         "type": "TAA",
@@ -391,7 +387,7 @@ STRATEGY_PRESETS = [
         "momentum_days": 20,
         "max_trades_per_day": 2,
     },
-    # ── Volatility ─────────────────────────────────────────────────────────────
+    # Volatility
     {
         "name": "High Frequency Scalp",
         "type": "Volatility",
@@ -430,7 +426,7 @@ STRATEGY_PRESETS = [
     },
 ]
 
-# ─── News Sentiment Keywords ───────────────────────────────────────────────────
+# Words for news sentiment
 _BULL = {'beat','beats','growth','surge','surges','rally','rallies','record',
          'profit','profits','rise','rises','strong','buy','upgrade','upgraded',
          'bullish','gain','gains','positive','exceeds','raises','outperform',
@@ -460,7 +456,7 @@ def _fmp_cache_set(symbol: str, endpoint: str, data):
     db.session.commit()
 
 
-# Let the AI layer reuse the existing cache table for response caching.
+# AI responses use the same cache table
 ai.set_cache_backend(_fmp_cache_get, _fmp_cache_set)
 
 
@@ -482,7 +478,7 @@ def _fmp_get(path: str, symbol: str, cache_key: str, params: dict = None):
 
 
 def fetch_fmp_fundamentals(symbol: str, yf_ticker=None) -> dict:
-    """Return fundamentals dict. Uses FMP when key is set, yfinance otherwise."""
+    """Fundamentals from FMP if there's a key, otherwise yfinance"""
     base = {}
     if yf_ticker is not None:
         try:
@@ -573,7 +569,7 @@ def news_sentiment(text: str) -> str:
 
 
 def _fetch_earnings_date(symbol: str) -> str | None:
-    """Get next earnings date string (ISO), cached 24 h."""
+    """Next earnings date, cached for 24 hours"""
     cached = _fmp_cache_get(symbol, "earnings")
     if cached is not None:
         return cached.get("earn_date")
@@ -619,22 +615,22 @@ def fetch_history(symbol: str, period: str = "65d") -> pd.DataFrame | None:
         return None
 
 
-# ─── Static / Root ───────────────────────────────────────────────────────────
+# Main page
 @app.route("/")
 def index():
     return app.send_static_file("index.html")
 
 
-# ─── Ticker Validate / Search / Quote ────────────────────────────────────────
+# Ticker search and quotes
 @app.route("/api/validate/<ticker>")
 def validate_ticker(ticker):
     try:
         t = yf.Ticker(ticker.upper())
-        fi = t.fast_info            # fast_info has no blocking HTTP call
+        fi = t.fast_info            # fast_info doesn't block
         price = fi.last_price
         if not price or price == 0:
             return jsonify({"valid": False})
-        # Never call t.info here — it has no timeout and can block 30+ seconds
+        # Don't use t.info here, it has no timeout and can hang for 30+ seconds
         long_name = ticker.upper()
         return jsonify({"valid": True, "name": long_name, "price": round(price, 2)})
     except Exception as e:
@@ -642,7 +638,7 @@ def validate_ticker(ticker):
 
 
 def _quote_from_hist(symbol: str, hist: pd.DataFrame) -> dict:
-    """Build the quote payload for one symbol from its OHLCV history."""
+    """Builds the quote for one ticker from its history"""
     closes = hist["Close"].astype(float)
     volumes = hist["Volume"].astype(float)
     current = float(closes.iloc[-1])
@@ -671,9 +667,9 @@ def _quote_from_hist(symbol: str, hist: pd.DataFrame) -> dict:
 
 
 def _batch_history(symbols: list, period: str = "65d") -> dict:
-    """
-    Fetch OHLCV for many symbols in ONE yfinance call. Returns {SYMBOL: DataFrame}.
-    Falls back to an empty dict on failure (callers then use cache).
+    """Gets history for all the tickers in one yfinance call.
+
+    Returns {symbol: DataFrame}, or an empty dict if it fails.
     """
     out = {}
     syms = [s.upper() for s in symbols]
@@ -685,7 +681,7 @@ def _batch_history(symbols: list, period: str = "65d") -> dict:
         if df is None or df.empty:
             return out
         if len(syms) == 1:
-            # single symbol → flat columns
+            # one symbol gives flat columns
             sub = df.dropna(how="all")
             if not sub.empty:
                 out[syms[0]] = sub
@@ -716,10 +712,9 @@ def _quote_cache_put(symbol: str, payload: dict):
 
 @app.route("/api/quote", methods=["POST"])
 def get_quotes():
-    """
-    Cache-first, batch-fetch quotes. Serves cached quotes fresher than the
-    refresh interval, batch-fetches the rest in one yfinance call, and on a
-    Yahoo outage serves stale data (≤60 min) flagged with "stale": true.
+    """Quotes from the cache first, then yfinance for the rest.
+
+    If Yahoo is down it sends cached quotes up to 60 min old marked "stale".
     """
     data = request.json or {}
     tickers = [t.upper() for t in data.get("tickers", [])]
@@ -753,7 +748,7 @@ def get_quotes():
                     continue
                 except Exception:
                     pass
-            # Fetch miss → serve stale cache (≤60 min) with a flag, else error
+            # Fetch failed, use the old quote if it's under 60 min
             row = _quote_cache_get(sym)
             if row and row.payload and (now - row.fetched_at).total_seconds() <= 3600:
                 stale = json.loads(row.payload)
@@ -765,7 +760,7 @@ def get_quotes():
     return jsonify(results)
 
 
-# ─── Watchlist ────────────────────────────────────────────────────────────────
+# Watchlist
 @app.route("/api/watchlist", methods=["GET"])
 def get_watchlist():
     items = WatchlistItem.query.order_by(WatchlistItem.created_at).all()
@@ -820,11 +815,11 @@ def delete_watchlist(symbol):
 
 @app.route("/api/watchlist/import", methods=["POST"])
 def import_watchlist():
-    """Bulk-add tickers from pasted text (comma/newline/space separated)."""
+    """Adds tickers from pasted text (commas, spaces or new lines)"""
     raw = str((request.json or {}).get("text", ""))
     syms = [s for s in re.split(r"[\s,;]+", raw.upper()) if s and re.fullmatch(r"[A-Z0-9.\-]{1,12}", s)]
     results = []
-    for sym in dict.fromkeys(syms):   # dedupe, keep order
+    for sym in dict.fromkeys(syms):   # remove duplicates, keep the order
         if WatchlistItem.query.filter_by(symbol=sym).first():
             results.append({"symbol": sym, "status": "exists"})
             continue
@@ -846,7 +841,7 @@ def import_watchlist():
 
 @app.route("/api/portfolio/import", methods=["POST"])
 def import_portfolio():
-    """Bulk-add positions from CSV rows: symbol,shares,cost_basis[,date]."""
+    """Adds positions from CSV rows: symbol,shares,cost_basis[,date]"""
     raw = str((request.json or {}).get("text", ""))
     results = []
     for ln in raw.splitlines():
@@ -879,7 +874,7 @@ def import_portfolio():
 
 @app.route("/api/portfolio/export/csv")
 def export_portfolio_csv():
-    """Portfolio CSV export (matches the journal export)."""
+    """Portfolio as a CSV"""
     positions = PortfolioPosition.query.order_by(PortfolioPosition.symbol).all()
     if not positions:
         return Response("No positions", mimetype="text/plain")
@@ -894,13 +889,13 @@ def export_portfolio_csv():
                     headers={"Content-Disposition": "attachment; filename=portfolio.csv"})
 
 
-# ─── Strategy Presets ─────────────────────────────────────────────────────────
+# Preset list
 @app.route("/api/strategies/presets", methods=["GET"])
 def get_strategy_presets():
     return jsonify({"strategies": STRATEGY_PRESETS})
 
 
-# ─── Analysis Profiles ────────────────────────────────────────────────────────
+# Analysis profiles
 @app.route("/api/profiles", methods=["GET"])
 def get_profiles():
     profiles = AnalysisProfile.query.order_by(AnalysisProfile.created_at).all()
@@ -908,7 +903,7 @@ def get_profiles():
 
 
 def _validate_weights(ma, vol, rsi, mom):
-    """The four signal weights must sum to ~1.0 (UI shows them as % summing to 100)."""
+    """Checks that the four weights add up to about 1"""
     try:
         total = float(ma) + float(vol) + float(rsi) + float(mom)
     except (TypeError, ValueError):
@@ -957,12 +952,12 @@ def create_profile():
 def update_profile(pid):
     profile = AnalysisProfile.query.get_or_404(pid)
     d = request.json or {}
-    # Validate RSI thresholds when both are present or one is being updated
+    # Check the RSI thresholds
     rsi_ob = float(d.get("rsi_overbought", profile.rsi_overbought))
     rsi_os = float(d.get("rsi_oversold",  profile.rsi_oversold))
     if rsi_os >= rsi_ob:
         return jsonify({"error": "RSI Oversold must be less than RSI Overbought"}), 400
-    # Validate the merged weight set (existing values + any incoming overrides)
+    # Check the weights after merging in the changes
     werr = _validate_weights(
         d.get("ma_weight",       profile.ma_weight),
         d.get("volume_weight",   profile.volume_weight),
@@ -1000,10 +995,10 @@ def activate_profile(pid):
     return jsonify(profile.to_dict())
 
 
-# ─── Research-grounded Presets (Phase 2d) ─────────────────────────────────────
+# Research presets
 @app.route("/api/presets")
 def get_presets():
-    """List the research-grounded strategy presets with their methodology notes."""
+    """List of the research presets"""
     return jsonify([
         {
             "key": p["key"], "name": p["name"], "research": p["research"],
@@ -1021,7 +1016,7 @@ def get_presets():
 
 @app.route("/api/profiles/from-preset/<key>", methods=["POST"])
 def create_profile_from_preset(key):
-    """Create (and optionally activate) an analysis profile from a preset."""
+    """Makes a profile from a preset, can also activate it"""
     prof = preset_to_profile(key, (request.json or {}).get("name"))
     if not prof:
         return jsonify({"error": f"Unknown preset '{key}'"}), 404
@@ -1043,10 +1038,10 @@ def create_profile_from_preset(key):
     return jsonify(profile.to_dict()), 201
 
 
-# ─── Compare Mode (Phase 4) ───────────────────────────────────────────────────
+# Compare tickers
 @app.route("/api/compare", methods=["POST"])
 def compare_tickers():
-    """Normalized (%-change from start) closing-price series for up to 4 tickers."""
+    """Percent change since the start for up to 4 tickers"""
     d = request.json or {}
     tickers = [t.upper() for t in d.get("tickers", []) if t][:4]
     rng = d.get("range", "1Y")
@@ -1072,7 +1067,7 @@ def compare_tickers():
     return jsonify({"dates": dates, "series": series})
 
 
-# ─── Chart Data ──────────────────────────────────────────────────────────────
+# Chart data
 @app.route("/api/chart/<ticker>")
 def chart_data(ticker):
     range_ = request.args.get("range", "1Y")
@@ -1091,7 +1086,7 @@ def chart_data(ticker):
         if hist.empty:
             return jsonify({"error": "No data"}), 404
 
-        # Dates — keep time for intraday
+        # Keep the time for intraday
         if interval == "1h":
             dates = [d.strftime("%Y-%m-%d %H:%M") for d in hist.index]
         else:
@@ -1112,7 +1107,7 @@ def chart_data(ticker):
 
         avg_vol30 = float(volumes.tail(30).mean()) if len(volumes) >= 30 else float(volumes.mean())
 
-        # Golden / Death cross annotations (MA50 vs MA200)
+        # Golden and death crosses (MA50 vs MA200)
         annotations = []
         if len(closes) >= 201:
             ma50_s  = closes.rolling(50,  min_periods=50).mean()
@@ -1129,7 +1124,7 @@ def chart_data(ticker):
                     annotations.append({"date": dates[i], "type": "death_cross",
                                         "label": "☽ Death Cross",  "price": round(float(closes.iloc[i]), 2)})
 
-        # MA convergence detection
+        # MAs getting close to each other
         convergence = []
         try:
             if len(closes) >= 50:
@@ -1155,7 +1150,7 @@ def chart_data(ticker):
 
         fundamentals = fetch_fmp_fundamentals(ticker.upper(), t)
 
-        # Strong buy: FMP 3Q checks when available, else yfinance growth flags
+        # Strong buy uses FMP's last 3 quarters, or yfinance growth without a key
         if fundamentals.get("data_source") == "fmp":
             strong_buy = bool(
                 fundamentals.get("revenue_3q_growth") is True and
@@ -1192,7 +1187,7 @@ def chart_data(ticker):
         return jsonify({"error": str(e)}), 500
 
 
-# ─── Market Summary ───────────────────────────────────────────────────────────
+# Market summary
 @app.route("/api/market-summary")
 def market_summary():
     indices = fetch_index_data()
@@ -1204,7 +1199,7 @@ def market_summary():
     })
 
 
-# ─── Suggestions ──────────────────────────────────────────────────────────────
+# Suggestions
 @app.route("/api/suggestions")
 def get_suggestions():
     watchlist = WatchlistItem.query.all()
@@ -1215,7 +1210,7 @@ def get_suggestions():
     results = []
 
     for item in watchlist:
-        # 1y of history so MA200 / Golden Cross logic runs in analyze_ticker
+        # MA200 needs 1y of history
         hist = fetch_history(item.symbol, period="1y")
         analysis = analyze_ticker(item.symbol, hist, profile)
         if analysis:
@@ -1224,8 +1219,8 @@ def get_suggestions():
             analysis["description"] = generate_trade_description(analysis)
             results.append(analysis)
 
-    # Sort: BUY first (desc confidence), then HOLD, then SELL
-    # Unknown signal types get rank 999 so they sort to the end
+    # BUY first, then HOLD, then SELL
+    # anything else goes last
     order = {"BUY": 0, "HOLD": 1, "SELL": 2}
     results.sort(key=lambda x: (order.get(x["signal"], 999), -x["confidence"]))
     return jsonify(results)
@@ -1253,7 +1248,7 @@ def export_suggestions_csv():
                 "Generated": datetime.now().strftime("%Y-%m-%d %H:%M"),
             })
 
-    # Mirror the trades export: plaintext message rather than a header-only file
+    # Send a message instead of an empty CSV
     if not rows:
         return Response("No suggestions", mimetype="text/plain")
 
@@ -1270,7 +1265,7 @@ def export_suggestions_csv():
     )
 
 
-# ─── Portfolio ────────────────────────────────────────────────────────────────
+# Portfolio
 @app.route("/api/portfolio", methods=["GET"])
 def get_portfolio():
     positions = PortfolioPosition.query.order_by(PortfolioPosition.created_at).all()
@@ -1279,7 +1274,7 @@ def get_portfolio():
 
 @app.route("/api/portfolio/summary", methods=["POST"])
 def portfolio_summary():
-    """Accepts {quotes: {SYMBOL: {price, change}}} and returns aggregated stats."""
+    """Portfolio totals from the quotes sent by the page"""
     d = request.json or {}
     quotes = d.get("quotes", {})
     positions = PortfolioPosition.query.all()
@@ -1317,7 +1312,7 @@ def portfolio_summary():
         "total_pnl_pct": round(total_pnl_pct, 2),
         "day_gain": round(day_gain, 2),
         "best_performer": best,
-        # Omit worst_performer for single position — it would be identical to best
+        # With one position the worst is the same as the best, so leave it out
         "worst_performer": worst if len(positions) >= 2 else None,
     })
 
@@ -1358,7 +1353,7 @@ def delete_position(pid):
     return jsonify({"ok": True})
 
 
-# ─── Trade Journal ────────────────────────────────────────────────────────────
+# Trade journal
 @app.route("/api/trades", methods=["GET"])
 def get_trades():
     q = TradeLog.query
@@ -1378,7 +1373,7 @@ def get_trades():
 
 @app.route("/api/portfolio/fifo-preview", methods=["POST"])
 def fifo_preview_route():
-    """Compute FIFO realized P&L + blended cost for a prospective sell."""
+    """FIFO P&L and cost basis for a sell before it's logged"""
     d = request.json or {}
     symbol = str(d.get("symbol", "")).upper()
     try:
@@ -1392,7 +1387,7 @@ def fifo_preview_route():
 
 @app.route("/api/portfolio/lots")
 def portfolio_lots():
-    """Per-symbol open lots from the trade log: open shares + blended cost basis."""
+    """Open shares and cost basis per ticker from the trade log"""
     by_symbol = {}
     for t in TradeLog.query.order_by(TradeLog.date).all():
         by_symbol.setdefault(t.symbol, []).append(t.to_dict())
@@ -1415,7 +1410,7 @@ def log_trade():
     price = float(d.get("price", 0))
     realized = d.get("realized_pnl")
 
-    # Auto-compute FIFO realized P&L on a closing trade when not supplied
+    # Fill in FIFO P&L on a sell if it wasn't given
     if realized is None and str(action).lower() in ("sell", "cover"):
         prior = [t.to_dict() for t in TradeLog.query.filter_by(symbol=symbol).all()]
         realized = fifo_preview(prior, shares, price)["realized_pnl"]
@@ -1470,7 +1465,7 @@ def export_trades_csv():
     )
 
 
-# ─── Preferences ─────────────────────────────────────────────────────────────
+# Preferences
 @app.route("/api/preferences", methods=["GET"])
 def get_preferences():
     prefs = {p.key: p.value for p in Preference.query.all()}
@@ -1487,7 +1482,7 @@ def update_preferences():
     return jsonify({"ok": True})
 
 
-# ─── Backup / Restore ─────────────────────────────────────────────────────────
+# Backup and restore
 @app.route("/api/backup")
 def backup():
     data = {
@@ -1507,7 +1502,7 @@ def backup():
 
 
 def _restore_float(val, field):
-    """Parse val as float; raise ValueError with a meaningful message on failure."""
+    """float() with a better error message"""
     try:
         return float(val)
     except (TypeError, ValueError):
@@ -1583,8 +1578,7 @@ def restore():
             set_pref(key, value)
 
         db.session.flush()
-        # Enforce exactly one active profile after import: keep the most recent
-        # active one, deactivate the rest (handles backups with 0 or many active).
+        # Only one profile can be active, keep the newest active one
         actives = AnalysisProfile.query.filter_by(is_active=True).order_by(
             AnalysisProfile.created_at.desc()
         ).all()
@@ -1606,7 +1600,7 @@ def restore():
         return jsonify({"error": str(e)}), 400
 
 
-# ─── Ticker Extended Details ──────────────────────────────────────────────────
+# Extra ticker details
 @app.route("/api/ticker-details", methods=["POST"])
 def ticker_details():
     data = request.json or {}
@@ -1632,8 +1626,7 @@ def ticker_details():
             high52 = getattr(fi, "fifty_two_week_high", None)
             low52  = getattr(fi, "fifty_two_week_low",  None)
 
-            # Short interest — read from cache only (never block on t.info here;
-            # t.info has no timeout and will stall Flask's single-threaded dev server)
+            # Short interest comes from the cache only, t.info could hang the server
             short_pct = None
             cached_si = _fmp_cache_get(sym, "si_ext", ttl_hours=4)
             if cached_si is not None:
@@ -1645,7 +1638,7 @@ def ticker_details():
             if earn_date:
                 days_to_earn = (date.fromisoformat(earn_date) - date.today()).days
                 if days_to_earn < 0:
-                    days_to_earn = None   # past
+                    days_to_earn = None   # already passed
 
             results[sym] = {
                 "pre_price":      round(float(pre_price),  2) if pre_price  else None,
@@ -1654,7 +1647,7 @@ def ticker_details():
                 "post_pct":       ext_pct(post_price),
                 "high_52w":       round(float(high52), 2) if high52 else None,
                 "low_52w":        round(float(low52),  2) if low52  else None,
-                # short_interest sent as 0-1 decimal (e.g. 0.15 = 15%)
+                # 0.15 means 15%
                 "short_interest": round(float(short_pct), 4) if short_pct else None,
                 "earn_date":      earn_date,
                 "days_to_earn":   days_to_earn,
@@ -1665,7 +1658,7 @@ def ticker_details():
     return jsonify(results)
 
 
-# ─── Sector Heatmap ───────────────────────────────────────────────────────────
+# Sector heatmap
 @app.route("/api/heatmap")
 def sector_heatmap():
     sectors = []
@@ -1692,7 +1685,7 @@ def sector_heatmap():
     })
 
 
-# ─── News Feed ────────────────────────────────────────────────────────────────
+# News feed
 @app.route("/api/news/<ticker>")
 def ticker_news(ticker):
     if not FINNHUB_API_KEY:
@@ -1701,7 +1694,7 @@ def ticker_news(ticker):
     sym = ticker.upper()
     cached = _fmp_cache_get(sym, "finnhub_news", ttl_hours=4)
     if cached is not None:
-        # Cached value is the articles list; wrap it
+        # the cache holds just the article list
         articles = cached if isinstance(cached, list) else cached.get("articles", [])
         return jsonify({"articles": articles})
 
@@ -1743,7 +1736,7 @@ def ticker_news(ticker):
         return jsonify({"articles": []})
 
 
-# ─── Correlation Matrix ───────────────────────────────────────────────────────
+# Correlation matrix
 @app.route("/api/correlation", methods=["POST"])
 def correlation_matrix():
     data    = request.json or {}
@@ -1775,23 +1768,23 @@ def correlation_matrix():
     })
 
 
-# ─── Options — Regex Validators ──────────────────────────────────────────────
+# Options input checks
 _TICKER_RE = re.compile(r'^[A-Z0-9.\-]{1,10}$')
 _EXPIRY_RE  = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
-# ─── Options — Helper Functions ───────────────────────────────────────────────
+# Options helpers
 def _opt_float(val, default=None):
-    """Cast to float; return default on NaN / None / error."""
+    """float, or default if it's missing or NaN"""
     try:
         f = float(val)
-        return default if (f != f) else f   # NaN check (f != f)
+        return default if (f != f) else f   # NaN isn't equal to itself
     except (TypeError, ValueError):
         return default
 
 
 def _opt_int(val, default=0):
-    """Cast to non-negative int; return default on error."""
+    """int that's at least 0, or default"""
     try:
         i = int(val)
         return 0 if i < 0 else i
@@ -1800,7 +1793,7 @@ def _opt_int(val, default=0):
 
 
 def _chain_to_list(df):
-    """Convert yfinance option chain DataFrame to JSON-safe list of dicts."""
+    """Option chain DataFrame to a list of dicts"""
     rows = []
     for _, row in df.iterrows():
         rows.append({
@@ -1817,7 +1810,7 @@ def _chain_to_list(df):
 
 
 def _calc_max_pain(calls_df, puts_df):
-    """Return the strike that minimises total intrinsic value of all open options."""
+    """Strike where all the open options together are worth the least"""
     try:
         strikes = sorted(set(
             calls_df["strike"].dropna().tolist() +
@@ -1847,10 +1840,10 @@ def _calc_max_pain(calls_df, puts_df):
         return None
 
 
-# ─── Options Routes ───────────────────────────────────────────────────────────
+# Options routes
 @app.route("/api/options/expirations/<ticker>")
 def options_expirations(ticker):
-    """Return list of available expiration date strings for a ticker."""
+    """Expiration dates for a ticker"""
     ticker = ticker.upper()
     if not _TICKER_RE.match(ticker):
         return jsonify({"error": "Invalid ticker"}), 400
@@ -1864,7 +1857,7 @@ def options_expirations(ticker):
 
 @app.route("/api/options/chain/<ticker>/<expiration>")
 def options_chain(ticker, expiration):
-    """Return calls + puts for a specific expiration."""
+    """Calls and puts for one expiration"""
     ticker = ticker.upper()
     if not _TICKER_RE.match(ticker):
         return jsonify({"error": "Invalid ticker"}), 400
@@ -1885,7 +1878,7 @@ def options_chain(ticker, expiration):
 
 @app.route("/api/options/summary/<ticker>")
 def options_summary(ticker):
-    """Put/Call ratio, max pain, and total call/put OI across nearest 8 expiries."""
+    """Put/call ratio, max pain and open interest for the next 8 expirations"""
     ticker = ticker.upper()
     if not _TICKER_RE.match(ticker):
         return jsonify({"error": "Invalid ticker"}), 400
@@ -1900,7 +1893,7 @@ def options_summary(ticker):
         all_calls     = []
         all_puts      = []
 
-        for exp in exps[:8]:        # limit to nearest 8 expiries for speed
+        for exp in exps[:8]:        # only 8 to keep it fast
             try:
                 chain          = t.option_chain(exp)
                 total_call_oi += int(chain.calls["openInterest"].fillna(0).sum())
@@ -1913,7 +1906,7 @@ def options_summary(ticker):
         pc_ratio = (round(total_put_oi / total_call_oi, 3)
                     if total_call_oi > 0 else None)
 
-        # Max pain calculated on the nearest expiry only
+        # Max pain uses the nearest expiration only
         max_pain = None
         if all_calls and all_puts:
             max_pain = _calc_max_pain(all_calls[0], all_puts[0])
@@ -1930,18 +1923,14 @@ def options_summary(ticker):
         return jsonify({"error": str(e)}), 500
 
 
-# ─── Options Signals Routes ───────────────────────────────────────────────────
+# Options signals routes
 from options_signals import recommend_for_strategy, scan_top_n, STRATEGY_CONFIGS
 
 
 def _attach_optsig_extras(results: list, strategy_id: str) -> list:
-    """
-    Mutates each result in-place:
-      1. Adds plain_english_plan via generate_options_plan()
-      2. Adds earnings_risk / earnings_date if earnings fall before expiry
-    """
+    """Adds the plain English plan and earnings warning to each result"""
     for rec in results:
-        # Plain-English plan
+        # Plan
         try:
             plan = generate_options_plan(rec, strategy_id)
             if plan:
@@ -1949,7 +1938,7 @@ def _attach_optsig_extras(results: list, strategy_id: str) -> list:
         except Exception:
             pass
 
-        # Earnings risk
+        # Earnings before expiration
         trade = rec.get("suggested_trade")
         if trade and trade.get("expiry"):
             try:
@@ -1969,7 +1958,7 @@ def _attach_optsig_extras(results: list, strategy_id: str) -> list:
 
 
 def _parse_param_overrides(args):
-    """Extract optional scoring param overrides from query string."""
+    """Reads scoring overrides from the query string"""
     overrides = {}
     for key in ('ivr_min', 'ivr_max'):
         val = args.get(key)
@@ -1987,7 +1976,7 @@ def _parse_param_overrides(args):
 
 @app.route("/api/options/signals/strategies")
 def optsig_strategies():
-    """Return strategy_id → display metadata for the frontend picker."""
+    """Strategies for the picker"""
     out = []
     for sid, cfg in STRATEGY_CONFIGS.items():
         out.append({'id': sid, 'ivr_min': cfg.get('ivr_min'), 'ivr_max': cfg.get('ivr_max'),
@@ -1998,12 +1987,10 @@ def optsig_strategies():
 
 @app.route("/api/options/signals/recommend/<strategy_id>")
 def optsig_recommend(strategy_id):
-    """
-    Score tickers against a strategy and return recommendations.
+    """Scores tickers for a strategy.
 
-    Query params:
-        tickers=AAPL,SPY,QQQ   (comma-separated; falls back to watchlist)
-        ivr_min, ivr_max, rsi_signal, iv_regime, trend_requirement  (optional overrides)
+    tickers is comma separated, uses the watchlist if it's empty. ivr_min,
+    ivr_max, rsi_signal, iv_regime and trend_requirement can be overridden.
     """
     strategy_id = strategy_id.lower()
 
@@ -2011,7 +1998,7 @@ def optsig_recommend(strategy_id):
     if tickers_param:
         tickers = [t.strip().upper() for t in tickers_param.split(',') if t.strip()]
     else:
-        # Fall back to the user's watchlist
+        # Use the watchlist
         tickers = [w.symbol for w in WatchlistItem.query.all()]
 
     if not tickers:
@@ -2029,14 +2016,9 @@ def optsig_recommend(strategy_id):
 
 @app.route("/api/options/signals/scan")
 def optsig_scan():
-    """
-    Auto-scan watchlist + any extra tickers, return top-N for active strategy.
+    """Scans the watchlist plus any extra tickers and returns the best top_n.
 
-    Query params:
-        strategy_id   (required)
-        top_n=10      (default 10)
-        tickers=...   (additional tickers beyond watchlist)
-        + same override params as /recommend
+    Takes the same overrides as /recommend.
     """
     strategy_id = request.args.get('strategy_id', 'iron_condor').lower()
     top_n_str   = request.args.get('top_n', '10')
@@ -2049,7 +2031,7 @@ def optsig_scan():
     extra = [t.strip().upper() for t in extra_param.split(',') if t.strip()]
     watchlist = [w.symbol for w in WatchlistItem.query.all()]
 
-    tickers = list(dict.fromkeys(watchlist + extra))   # deduplicate, preserve order
+    tickers = list(dict.fromkeys(watchlist + extra))   # remove duplicates, keep the order
     if not tickers:
         return jsonify([])
 
@@ -2063,30 +2045,12 @@ def optsig_scan():
         return jsonify({"error": str(e)}), 500
 
 
-# ─── Surge / Crash Detection ─────────────────────────────────────────────────
+# Surges and crashes
 @app.route("/api/surge-crash/<ticker>")
 def surge_crash(ticker):
-    """
-    Return the N largest single-day price moves for a ticker.
+    """Biggest one-day moves for a ticker.
 
-    Query params
-    ------------
-    type      : 'surge' (default) | 'crash'
-    n         : int 1–50, default 10
-    period    : yfinance history period string, default '1y'
-                (e.g. '3mo', '6mo', '1y', '2y', '5y', 'max')
-
-    Response (200)
-    --------------
-    {
-      "ticker":  "AAPL",
-      "type":    "surge",
-      "period":  "1y",
-      "results": [
-        {"date": "2024-02-16", "change": 4.82},
-        ...
-      ]
-    }
+    type is 'surge' or 'crash', n is 1-50, period is a yfinance period like '1y'.
     """
     symbol = ticker.upper()
 
@@ -2100,7 +2064,7 @@ def surge_crash(ticker):
         n = 10
 
     period = request.args.get("period", "1y")
-    # Whitelist recognised period strings to avoid arbitrary yfinance calls
+    # Only allow real yfinance periods
     valid_periods = {"1mo", "3mo", "6mo", "1y", "2y", "3y", "5y", "10y", "max"}
     if period not in valid_periods:
         period = "1y"
@@ -2124,22 +2088,19 @@ def surge_crash(ticker):
         return jsonify({"error": str(e)}), 500
 
 
-# ─── Walk-forward Backtest (Phase 2e) ─────────────────────────────────────────
+# Backtest
 @app.route("/api/backtest", methods=["POST"])
 def backtest():
-    """
-    Replay the signal engine over history for one symbol.
+    """Backtests one ticker, 3 years max.
 
-    Body: {symbol, profile_id?|preset_key?, start?, end?, cost_bps?}
-    Capped at 1 symbol × 3 years to stay polite to yfinance. Results are
-    hypothetical and never persisted.
+    Body: {symbol, profile_id or preset_key, start, end, cost_bps}
     """
     d = request.json or {}
     symbol = str(d.get("symbol", "")).upper().strip()
     if not symbol:
         return jsonify({"error": "A symbol is required."}), 400
 
-    # Resolve the profile: explicit id, preset, or the active profile.
+    # Use the given profile or preset, otherwise the active profile
     profile = None
     if d.get("preset_key"):
         profile = preset_to_profile(d["preset_key"])
@@ -2158,7 +2119,7 @@ def backtest():
     except (TypeError, ValueError):
         cost_bps = 0.0
 
-    # Fetch up to 3y once (warm-up + test window both come from this).
+    # 3y covers the warm-up and the test
     hist = fetch_history(symbol, period="3y")
     if hist is None or len(hist) < 60:
         return jsonify({"error": f"Not enough history for {symbol}."}), 404
@@ -2174,12 +2135,11 @@ def backtest():
         return jsonify({"error": str(e)}), 500
 
 
-# ─── Signal Scoreboard + Time Machine (Phase 6) ───────────────────────────────
+# Scoreboard and time machine
 def _fetch_history_both(symbol: str, period: str = "2y"):
-    """
-    Adjusted OHLCV (for all math) with a 'CloseRaw' column (as-traded close for
-    display). yfinance auto_adjust=False gives raw OHLC + 'Adj Close'; we scale
-    OHLC by Adj/Close so ratios stay continuous across splits/dividends.
+    """Split-adjusted history plus a CloseRaw column with the real close.
+
+    Scales OHLC by Adj Close / Close so splits don't cause jumps.
     """
     try:
         t = yf.Ticker(symbol.upper())
@@ -2199,7 +2159,7 @@ def _fetch_history_both(symbol: str, period: str = "2y"):
 
 
 def _spy_prices_list(period: str = "2y"):
-    """SPY adjusted price list for benchmark comparison (cached in prices_daily)."""
+    """SPY prices for the benchmark"""
     df = _fetch_history_both("SPY", period)
     if df is None:
         return snap.prices_list("SPY")
@@ -2208,7 +2168,7 @@ def _spy_prices_list(period: str = "2y"):
 
 
 def _resolve_scoreboard_profile(profile_id=None, preset_key=None):
-    """Return (profile_dict, profile_id, preset_key) for a scoreboard request."""
+    """Returns (profile, profile_id, preset_key) for the request"""
     if preset_key:
         p = preset_to_profile(preset_key)
         return (p, None, preset_key) if p else (None, None, None)
@@ -2222,7 +2182,7 @@ def _resolve_scoreboard_profile(profile_id=None, preset_key=None):
 
 
 def capture_live_snapshots():
-    """One live snapshot per watchlist symbol under the active profile (daemon job)."""
+    """Saves today's signal for each ticker in the watchlist"""
     profile, pid, pkey_preset = _resolve_scoreboard_profile()
     if not profile:
         return 0
@@ -2347,15 +2307,15 @@ def timemachine(symbol):
         return jsonify({"error": f"Unknown or unavailable symbol {sym}"}), 404
     spy = _spy_prices_list("2y")
     result = snap.build_timemachine(sym, df, profile, as_of_d, spy_prices=spy)
-    # Earliest fully-supported date (need ~200 prior bars for the full panel)
+    # Needs about 200 bars before the first date
     if len(df) > 200:
         result["earliest_full_date"] = str(df.index[200].date() if hasattr(df.index[200], "date") else df.index[200])
     return jsonify(result)
 
 
-# ─── Server-side alert engine + webhook (Phase 4) ─────────────────────────────
+# Price alerts and webhook
 def _current_price(symbol: str):
-    """Latest price from the quote cache, else a single fetch. None on failure."""
+    """Price from the cache, or fetches it. None if that fails."""
     row = _quote_cache_get(symbol)
     if row and row.payload:
         try:
@@ -2384,11 +2344,10 @@ def _fire_webhook(payload: dict):
 
 
 def check_alerts_once() -> int:
-    """
-    Check every watchlist alert against the current price. Records an AlertEvent
-    (and fires the webhook) when a threshold is crossed, deduped to once per
-    symbol+direction per hour so multiple gunicorn workers don't double-fire.
-    Returns the number of new events recorded.
+    """Checks every alert against the current price and returns how many fired.
+
+    Each one can only fire once an hour, since there are multiple gunicorn workers
+    running this.
     """
     fired = 0
     items = [w for w in WatchlistItem.query.all() if w.alert_direction and w.alert_price]
@@ -2425,12 +2384,12 @@ _alert_thread_started = False
 
 
 def _maybe_capture_daily_snapshot():
-    """After the close on a weekday, write one live snapshot per symbol (once/day)."""
+    """Saves one signal per ticker after the close on weekdays"""
     try:
         from zoneinfo import ZoneInfo
         now_et = datetime.now(ZoneInfo("America/New_York"))
     except Exception:
-        now_et = datetime.utcnow() - timedelta(hours=4)   # rough ET fallback
+        now_et = datetime.utcnow() - timedelta(hours=4)   # rough guess at ET
     if now_et.weekday() >= 5 or (now_et.hour, now_et.minute) < (16, 5):
         return
     today = now_et.date()
@@ -2470,7 +2429,7 @@ def start_alert_engine():
 
 @app.route("/api/alerts/events")
 def alert_events():
-    """Unseen alert events for the bell icon (most recent first)."""
+    """Alerts that haven't been seen yet, newest first"""
     rows = AlertEvent.query.filter_by(seen=False).order_by(AlertEvent.created_at.desc()).limit(50).all()
     return jsonify([e.to_dict() for e in rows])
 
@@ -2484,23 +2443,23 @@ def alert_events_seen():
 
 @app.route("/api/alerts/check", methods=["POST"])
 def alert_check_now():
-    """Manually trigger an alert sweep (used by tests / a 'check now' button)."""
+    """Runs the alert check now"""
     return jsonify({"fired": check_alerts_once()})
 
 
-# ─── Health endpoint (Phase 5) ────────────────────────────────────────────────
+# Health check
 APP_VERSION = "2.0"
 
 
 @app.route("/api/health")
 def health():
-    """Lightweight health probe for uptime monitors."""
+    """For uptime monitors"""
     db_ok = True
     try:
         db.session.execute(db.text("SELECT 1"))
     except Exception:
         db_ok = False
-    # Age of the freshest cached quote (proxy for yfinance freshness)
+    # How old the newest quote is
     yf_age = None
     try:
         newest = QuoteCache.query.order_by(QuoteCache.fetched_at.desc()).first()
@@ -2514,9 +2473,9 @@ def health():
     })
 
 
-# ─── Claude Fable 5 intelligence layer (Phase 3) ──────────────────────────────
+# AI summaries
 def _earnings_within(symbol: str, days: int = 7):
-    """Return the next earnings date string if it falls within `days`, else None."""
+    """Next earnings date if it's within this many days, or None"""
     try:
         e = _fetch_earnings_date(symbol)
         if e:
@@ -2530,13 +2489,13 @@ def _earnings_within(symbol: str, days: int = 7):
 
 @app.route("/api/ai/status")
 def ai_status():
-    """Tell the frontend whether AI features should be shown."""
+    """Tells the page if AI is on"""
     return jsonify({"enabled": ai.ai_enabled(), "model": ai.MODEL})
 
 
 @app.route("/api/ai/briefing")
 def ai_briefing():
-    """Morning briefing — replaces the template summary when a key is present."""
+    """Morning briefing, replaces the template summary"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     force = request.args.get("force") == "1"
@@ -2577,7 +2536,7 @@ def ai_briefing():
 
 @app.route("/api/ai/signal-explanation/<symbol>")
 def ai_signal_explanation(symbol):
-    """Plain-English explanation of one ticker's current signal."""
+    """Explains a ticker's current signal"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     force = request.args.get("force") == "1"
@@ -2590,7 +2549,7 @@ def ai_signal_explanation(symbol):
 
 @app.route("/api/ai/journal-review", methods=["POST"])
 def ai_journal_review():
-    """On-demand pattern review of the user's trade log."""
+    """Looks for patterns in the trade log"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     trades = [{
@@ -2607,7 +2566,7 @@ def ai_journal_review():
 
 @app.route("/api/ai/watchlist-query", methods=["POST"])
 def ai_watchlist_query():
-    """Answer a natural-language question over the user's watchlist analysis."""
+    """Answers a question about the watchlist"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     query = str((request.json or {}).get("query", "")).strip()
@@ -2638,7 +2597,7 @@ def ai_watchlist_query():
 
 @app.route("/api/ai/backtest-postmortem", methods=["POST"])
 def ai_backtest_postmortem():
-    """Explain a backtest the user just ran (stats + trades posted from the client)."""
+    """Explains a backtest the user just ran"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     d = request.json or {}
@@ -2652,7 +2611,7 @@ def ai_backtest_postmortem():
 
 @app.route("/api/ai/scoreboard-postmortem", methods=["POST"])
 def ai_scoreboard_postmortem():
-    """Explain the signal-accuracy scoreboard (aggregate stats posted by the client)."""
+    """Explains the scoreboard numbers"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     d = request.json or {}
@@ -2665,7 +2624,7 @@ def ai_scoreboard_postmortem():
 
 @app.route("/api/ai/timemachine-explain/<symbol>")
 def ai_timemachine_explain(symbol):
-    """Explain a single reconstructed signal + its outcome."""
+    """Explains one past signal and what happened after"""
     if not ai.ai_enabled():
         return jsonify({"enabled": False})
     as_of = request.args.get("as_of")
@@ -2689,8 +2648,8 @@ def ai_timemachine_explain(symbol):
     return jsonify({"enabled": True, "explanation": text})
 
 
-# Start the background alert engine (runs under gunicorn import and dev run alike;
-# cross-worker dedup in check_alerts_once keeps multiple workers from double-firing).
+# Start the alert thread. It runs in every gunicorn worker,
+# check_alerts_once handles the duplicates.
 start_alert_engine()
 
 
@@ -2698,5 +2657,5 @@ if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", 5000)),
-        threaded=True,   # allow concurrent requests; prevents t.info blocking /api/quote
+        threaded=True,   # threaded so one slow request doesn't block the rest
     )

@@ -1,11 +1,8 @@
-"""
-Rule-based natural language generation for market summaries and trade descriptions.
-No AI calls — pure string templates driven by yfinance data.
-"""
+"""Writes the market summary and trade descriptions from templates, no AI"""
 import yfinance as yf
 
 
-# ─── Market Summary ───────────────────────────────────────────────────────────
+# Market summary
 
 INDICES = {
     "^GSPC": "S&P 500",
@@ -15,7 +12,7 @@ INDICES = {
 
 
 def fetch_index_data() -> dict:
-    """Returns {symbol: {name, price, pct, change}} for the three major indices."""
+    """Price and change for the three big indexes"""
     results = {}
     for sym, name in INDICES.items():
         try:
@@ -48,7 +45,7 @@ def _sign_str(pct: float) -> str:
 
 
 def _index_phrase(name: str, pct: float) -> str:
-    """Build 'the S&P 500 gained +0.72%' without mangling mixed-case names."""
+    """Example: the S&P 500 gained +0.72%"""
     verb = _magnitude_verb(pct)
     if verb == "was little changed":
         return f"the {name} was little changed ({_sign_str(pct)})"
@@ -56,15 +53,12 @@ def _index_phrase(name: str, pct: float) -> str:
 
 
 def _capitalize_first(s: str) -> str:
-    """Uppercase only the very first character, preserving the rest."""
+    """Uppercases the first letter only"""
     return s[0].upper() + s[1:] if s else s
 
 
 def generate_market_summary(indices: dict) -> str:
-    """
-    Generates a 3–4 sentence plain-English market summary.
-    `indices` is the dict returned by fetch_index_data().
-    """
+    """3-4 sentence market summary from fetch_index_data()"""
     if not indices:
         return "Market index data is unavailable at this time."
 
@@ -81,7 +75,7 @@ def generate_market_summary(indices: dict) -> str:
     n_up = sum(1 for p in pcts.values() if p > 0)
     n_dn = len(pcts) - n_up
 
-    # ── Sentence 1: overall direction ────────────────────────────────────────
+    # Overall direction
     if n_up == len(valid):
         if avg_pct >= 1.5:
             opener = "Markets closed broadly and strongly higher today."
@@ -101,7 +95,7 @@ def generate_market_summary(indices: dict) -> str:
     else:
         opener = "Markets posted a mixed session, leaning lower today."
 
-    # ── Sentence 2: index rundown ────────────────────────────────────────────
+    # Each index
     parts = []
     if sp:
         parts.append(_index_phrase("S&P 500", sp["pct"]))
@@ -117,7 +111,7 @@ def generate_market_summary(indices: dict) -> str:
     else:
         rundown = f"{_capitalize_first(parts[0])}."
 
-    # ── Sentence 3: leader callout ────────────────────────────────────────────
+    # Biggest mover
     if len(valid) > 1:
         leader = max(valid, key=lambda v: v["pct"])
         laggard = min(valid, key=lambda v: v["pct"])
@@ -131,7 +125,7 @@ def generate_market_summary(indices: dict) -> str:
     else:
         leader_note = ""
 
-    # ── Sentence 4: sentiment tag ────────────────────────────────────────────
+    # Sentiment
     if avg_pct > 1.5:
         sentiment = "Risk-on sentiment dominated the session."
     elif avg_pct > 0.5:
@@ -154,20 +148,17 @@ def generate_market_summary(indices: dict) -> str:
     return " ".join(sentences)
 
 
-# ─── Trade Description ────────────────────────────────────────────────────────
+# Trade description
 
 def generate_trade_description(analysis: dict) -> str:
-    """
-    Generates a 2–3 sentence plain-English explanation of why a signal fired.
-    `analysis` is a single entry from /api/suggestions.
-    """
+    """2-3 sentences on why a signal fired, takes one entry from /api/suggestions"""
     symbol     = analysis.get("symbol", "?")
     signal     = analysis.get("signal", "HOLD")
     confidence = analysis.get("confidence", 50)
     signals    = analysis.get("signals", [])
     price      = analysis.get("price")
 
-    # ── Sentence 1: headline ──────────────────────────────────────────────────
+    # Headline
     conf_word = (
         "strong" if confidence >= 75 else
         "moderate" if confidence >= 55 else
@@ -187,7 +178,7 @@ def generate_trade_description(analysis: dict) -> str:
             f"{'conditions are mixed' if confidence >= 45 else 'conditions lean bearish'}."
         )
 
-    # ── Sentences 2–3: per-signal detail ─────────────────────────────────────
+    # Detail for each signal
     detail_parts = []
 
     for s in signals:
@@ -198,7 +189,7 @@ def generate_trade_description(analysis: dict) -> str:
         mom_pct = s.get("pct")
 
         if name == "MA Crossover":
-            # Parse values out of the reason string as fallback
+            # Get the values from the reason text if they're missing
             reason = s.get("reason", "")
             if direction == "bull":
                 detail_parts.append(
@@ -285,15 +276,15 @@ def generate_trade_description(analysis: dict) -> str:
                         "suggesting a consolidation phase."
                     )
 
-    # Combine: headline + up to 2 detail sentences
+    # Headline plus up to 2 details
     combined = [headline] + detail_parts[:2]
     return " ".join(combined)
 
 
-# ─── Options Plan Generator ───────────────────────────────────────────────────
+# Options plan
 
 def _first_leg_strike(legs: list, leg_type: str, leg_action: str):
-    """Return the strike of the first matching leg, or None."""
+    """Strike of the first leg that matches, or None"""
     for lg in legs:
         if lg.get('type') == leg_type and lg.get('action') == leg_action:
             s = lg.get('strike')
@@ -302,21 +293,10 @@ def _first_leg_strike(legs: list, leg_type: str, leg_action: str):
 
 
 def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
-    """
-    Generate a plain-English trade plan for an options recommendation.
+    """Plain English plan for an options trade from recommend_for_strategy().
 
-    rec         : one entry from recommend_for_strategy()
-    strategy_id : e.g. 'iron_condor'
-
-    Returns a dict:
-        summary        — one sentence: what the trade bets on
-        order_lines    — list of broker-ticket strings, one per leg
-        max_loss_note  — dollar + plain reason
-        max_gain_note  — dollar or "Unlimited" + plain reason
-        breakeven      — price the stock must be at expiry to break even
-        exit_plan      — specific take-profit / stop-loss / DTE rules
-        is_credit      — bool: True if you receive cash up front
-        net_str        — e.g. "+$145 credit" or "-$80 debit"
+    Returns summary, order_lines, max_loss_note, max_gain_note, breakeven,
+    exit_plan, is_credit and net_str.
     """
     ticker = rec.get("ticker", "?")
     spot   = float(rec.get("spot") or 0)
@@ -327,7 +307,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
     expiry   = trade.get("expiry", "—")
     dte      = int(trade.get("dte") or 0)
     legs     = trade.get("legs") or []
-    cd       = float(trade.get("credit_debit") or 0)   # + credit, - debit
+    cd       = float(trade.get("credit_debit") or 0)   # + is credit, - is debit
     max_gain = trade.get("max_gain")
     max_loss = trade.get("max_loss")
     pt_pct   = int(trade.get("profit_target_pct") or 50)
@@ -336,7 +316,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
     net_abs   = abs(cd)
     net_str   = f"+${net_abs:.0f} credit" if is_credit else f"-${net_abs:.0f} debit"
 
-    # ── Strategy-specific plain-English summary ───────────────────────────────
+    # Summary for each strategy
     cs_k = _first_leg_strike(legs, "CALL", "SELL")
     cl_k = _first_leg_strike(legs, "CALL", "BUY")
     ps_k = _first_leg_strike(legs, "PUT",  "SELL")
@@ -411,7 +391,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
         f"Enter a {len(legs)}-leg options trade on {ticker} expiring {expiry}.",
     )
 
-    # ── Broker-ticket order lines ─────────────────────────────────────────────
+    # Order lines
     order_lines = []
     for lg in legs:
         action = lg.get("action", "")
@@ -429,7 +409,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
                 f"  @ ${price:.2f} limit"
             )
 
-    # ── Max loss note ─────────────────────────────────────────────────────────
+    # Max loss
     if max_loss is None:
         ml_note = (
             "Unlimited — this trade has no hard cap on losses. "
@@ -448,7 +428,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
                 f"if {ticker} doesn't move enough by {expiry}."
             )
 
-    # ── Max gain note ─────────────────────────────────────────────────────────
+    # Max gain
     if max_gain is None:
         mg_note = (
             "Unlimited (directional long position) — "
@@ -467,7 +447,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
                 f"if {ticker} makes the expected move by {expiry}."
             )
 
-    # ── Break-even price ─────────────────────────────────────────────────────
+    # Breakeven
     if is_credit:
         cpershare = net_abs / 100.0
         if cs_k and ps_k:
@@ -496,7 +476,7 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
         else:
             breakeven = f"Stock needs to move ${dpershare:.2f} per share to cover your cost."
 
-    # ── Exit plan ─────────────────────────────────────────────────────────────
+    # Exit plan
     close_dte = max(0, dte - 14)
     if is_credit and max_gain is not None:
         tp_dollars = round(abs(max_gain) * pt_pct / 100)

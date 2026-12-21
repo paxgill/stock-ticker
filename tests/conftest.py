@@ -1,4 +1,4 @@
-"""Make repo-root modules (indicators, analysis, backtest, app) importable from tests/."""
+"""Lets the tests import from the main folder"""
 import os
 import sys
 

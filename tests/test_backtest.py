@@ -17,8 +17,8 @@ def make_hist(closes, start="2021-01-04"):
                          "Volume": np.full(len(closes), 1e6)}, index=idx)
 
 rng = np.random.default_rng(7)
-# Uptrend with periodic pullbacks (so BUY/SELL transitions happen)
-n = 760  # ~3y
+# Uptrend with pullbacks so it buys and sells
+n = 760  # about 3 years
 trend = np.linspace(0, 60, n)
 wave = 6 * np.sin(np.arange(n) / 25.0)
 noise = np.cumsum(rng.normal(0, 0.3, n))
@@ -38,17 +38,17 @@ print(f"  strat_return={s['total_return_pct']}% buy_hold={s['buy_hold_return_pct
 print(f"  max_dd={s['max_drawdown_pct']}% exposure={s['exposure_pct']}%")
 
 assert len(res["equity_curve"]) > 100, "should have a multi-year curve"
-assert res["equity_curve"][0]["buy_hold"] == 1.0 or abs(res["equity_curve"][0]["buy_hold"] - closes_idx0(res)) >= 0 # noop
-# No look-ahead: every exit_idx >= entry_idx
+assert res["equity_curve"][0]["buy_hold"] == 1.0 or abs(res["equity_curve"][0]["buy_hold"] - closes_idx0(res)) >= 0
+# Can't exit before entering
 for t in res["trades"]:
     assert t["exit_idx"] >= t["entry_idx"], t
     assert t["exit_price"] > 0 and t["entry_price"] > 0
 print(f"  first trade: {res['trades'][0] if res['trades'] else 'none'}")
 
-# Performance budget (spec: ~15s for 2y AAPL). Synthetic 3y should be well under.
+# Should be fast
 assert elapsed < 15, f"too slow: {elapsed:.1f}s"
 
-# Stats sanity
+# Stats
 assert 0 <= s["hit_rate"] <= 100
 assert 0 <= s["exposure_pct"] <= 100
 assert s["max_drawdown_pct"] >= 0

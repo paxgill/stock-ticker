@@ -1,10 +1,6 @@
-"""
-Signal Scoreboard + Time Machine orchestration (Phase 6).
+"""Saves past signals and builds the scoreboard and time machine from them.
 
-Bridges the shared point-in-time engine (analysis.replay_signals), the snapshot
-store (models.SignalSnapshot / PricesDaily) and the pure statistics (scoreboard).
-yfinance lives in app.py; callers pass an adjusted-OHLCV DataFrame (with a
-'CloseRaw' column for as-traded display) into the functions here.
+app.py fetches the prices and passes them in.
 """
 from __future__ import annotations
 
@@ -21,11 +17,11 @@ _RET_FIELDS = {1: ("ret_1d", "ret_1d_no"), 5: ("ret_5d", "ret_5d_no"),
 
 
 def profile_key(profile_id, preset_key) -> str:
-    """Coalesced uniqueness key: preset wins, else profile id, else 'active'."""
+    """Preset if there is one, then profile id, then 'active'"""
     return preset_key or (str(profile_id) if profile_id else "active")
 
 
-# ─── Prices cache ─────────────────────────────────────────────────────────────
+# Price cache
 def upsert_prices(symbol: str, df: pd.DataFrame):
     existing = {p.d: p for p in PricesDaily.query.filter_by(symbol=symbol).all()}
     raw = "CloseRaw" in df.columns
@@ -48,10 +44,10 @@ def prices_list(symbol: str) -> list:
     return [{"date": r.d, "close": r.close_adj, "open": r.open_adj, "close_raw": r.close_raw} for r in rows]
 
 
-# ─── Backfill ─────────────────────────────────────────────────────────────────
+# Backfill
 def backfill_symbol(symbol, df_adj, profile, profile_id, preset_key,
                     lookback_days, source="backfill") -> int:
-    """Replay point-in-time signals over the lookback window and upsert snapshots."""
+    """Replays past signals and saves them"""
     upsert_prices(symbol, df_adj)
     since = date.today() - timedelta(days=lookback_days)
     records = replay_signals(symbol, df_adj, profile, since=since)
@@ -70,7 +66,7 @@ def backfill_symbol(symbol, df_adj, profile, profile_id, preset_key,
         mt = sb.matured_through(len(prices), idx) if idx is not None else 0
         snap = existing.get(sd)
         if snap and snap.source == "live":
-            _apply_returns(snap, fr); snap.matured_through = mt   # keep live, refresh outcomes
+            _apply_returns(snap, fr); snap.matured_through = mt   # don't overwrite live ones, just update the returns
             continue
         fields = dict(
             signal=rec["signal"], confidence=rec["confidence"], signed_score=rec["signed_score"],
@@ -102,7 +98,7 @@ def _apply_returns(snap, fr: dict):
 
 
 def mature_symbol(symbol: str):
-    """Fill any newly-matured forward returns for a symbol's snapshots (lazy on read)."""
+    """Fills in returns for days that have finished since last time"""
     prices = prices_list(symbol)
     if not prices:
         return
@@ -124,7 +120,7 @@ def mature_symbol(symbol: str):
         db.session.commit()
 
 
-# ─── Scoreboard roll-up ───────────────────────────────────────────────────────
+# Scoreboard
 def _ret_field(snap, H, next_open=False):
     cc, no = _RET_FIELDS[H]
     return getattr(snap, no if next_open else cc)
@@ -132,12 +128,12 @@ def _ret_field(snap, H, next_open=False):
 
 def build_scoreboard(symbols, profile_key_val, horizon=20, benchmark_rets=None,
                      source="all") -> dict:
-    """
-    Full roll-up across `symbols` for one profile. `benchmark_rets` maps
-    date -> {H: ret_cc} for SPY over the identical windows (None = no benchmark).
+    """Builds the whole scoreboard for one profile.
+
+    benchmark_rets is {date: {horizon: return}} for SPY, or None.
     """
     per_ticker = []
-    xs_by_date = {}                 # date -> [(signed_score, ret_cc@horizon)]
+    xs_by_date = {}                 # date -> [(score, return)]
     by_regime, by_type = {}, {}
     all_hit_abs, all_hit_rel = [], []
 
@@ -169,7 +165,7 @@ def build_scoreboard(symbols, profile_key_val, horizon=20, benchmark_rets=None,
                 hits_rel.append(hr); all_hit_rel.append(hr)
             if s.signal == "HOLD":
                 hold_drift.append(r_cc)
-            # cross-sectional + breakdowns
+            # IC and breakdowns
             xs_by_date.setdefault(s.snapshot_date, []).append((s.signed_score, r_cc))
             by_regime.setdefault(s.regime or "Undetermined", []).append((s.signal, r_cc))
             by_type.setdefault(s.signal, []).append(r_cc)
@@ -216,7 +212,7 @@ def build_scoreboard(symbols, profile_key_val, horizon=20, benchmark_rets=None,
     }
 
 
-# ─── Time Machine ─────────────────────────────────────────────────────────────
+# Time Machine
 _AVAIL_CHECKS = [
     ("MA200 trend / Golden-Death cross", 200),
     ("12-1 momentum", 253),
@@ -244,12 +240,12 @@ def _df_to_prices(df) -> list:
 
 
 def _spy_return(spy_prices, sd, H, key_idx=None):
-    """SPY close-to-close return over the same H-day window starting at date sd."""
+    """SPY return over the same days"""
     if not spy_prices:
         return None
     d2i = {p["date"]: i for i, p in enumerate(spy_prices)}
     i = d2i.get(sd)
-    if i is None:                       # nearest prior SPY bar
+    if i is None:                       # last SPY bar before the date
         prior = [p for p in spy_prices if p["date"] <= sd]
         if not prior:
             return None
@@ -310,7 +306,7 @@ def _outcome(prices, idx, rec, spy_prices):
 
 
 def build_timemachine(symbol, df_adj, profile, as_of, spy_prices=None) -> dict:
-    """Reconstruct the signal as of `as_of` and reveal the realized outcome."""
+    """The signal on a past date and what happened after"""
     recs = replay_signals(symbol, df_adj, profile, as_of=as_of)
     if not recs:
         return {"symbol": symbol, "as_of": str(as_of), "analysis": None, "outcome": None,
@@ -336,7 +332,7 @@ def build_timemachine(symbol, df_adj, profile, as_of, spy_prices=None) -> dict:
 
 
 def _context_dates(symbol, df_adj, profile, prices, d2i, target_idx, spy_prices):
-    """2–3 other evenly-spaced as-of dates so one pick isn't viewed in isolation."""
+    """A few other dates to show too, so one good pick doesn't look like proof"""
     n = len(prices)
     if n < 60 or target_idx is None:
         return []
@@ -360,7 +356,7 @@ def _context_dates(symbol, df_adj, profile, prices, d2i, target_idx, spy_prices)
 
 
 def _xs_for_horizon(symbols, pkey, H, source):
-    """date -> [(signed_score, ret_cc@H)] across all symbols, for cross-sectional IC."""
+    """{date: [(score, return)]} for all the tickers"""
     out = {}
     q = SignalSnapshot.query.filter(SignalSnapshot.symbol.in_(list(symbols)),
                                     SignalSnapshot.profile_key == pkey)

@@ -1,5 +1,4 @@
-/* PG Stock Analysis service worker — caches the static shell so the app opens
-   instantly, and stores the last /api/quote response for an offline view. */
+// Service worker, caches the page so it opens offline
 const SHELL = 'pg-shell-v1';
 const DATA = 'pg-data-v1';
 const SHELL_ASSETS = ['/', '/index.html', '/style.css', '/app.js', '/icon.svg', '/manifest.webmanifest'];
@@ -19,7 +18,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' && url.pathname !== '/api/quote') {
-    // Only the last quote POST is cached; everything else network-only
+    // Only cache the last quotes, everything else needs the network
     if (url.pathname === '/api/quote') {
       e.respondWith(networkThenCacheQuote(e.request));
     }
@@ -29,7 +28,7 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(networkThenCacheQuote(e.request));
     return;
   }
-  // Static shell: cache-first, fall back to network
+  // Use the cache first for static files
   if (SHELL_ASSETS.includes(url.pathname) || url.pathname === '/') {
     e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
   }
@@ -45,7 +44,7 @@ async function networkThenCacheQuote(request) {
     const cached = await caches.open(DATA).then(c => c.match('last-quote'));
     if (cached) {
       const body = await cached.json();
-      // Flag every quote stale so the UI shows the offline banner
+      // Mark the quotes stale so the offline banner shows
       Object.keys(body).forEach(k => { if (body[k]) body[k].stale = true; });
       return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } });
     }

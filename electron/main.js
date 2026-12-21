@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 
-// ─── Config ──────────────────────────────────────────────────────────────────
+// Config
 const FLASK_PORT = 5000;
 const FLASK_URL = `http://localhost:${FLASK_PORT}`;
 const IS_DEV = process.argv.includes('--dev');
@@ -17,9 +17,9 @@ let mainWindow = null;
 let tray = null;
 let flaskProcess = null;
 let alwaysOnTop = false;
-let trayQuotes = {}; // cache for tray menu top movers
+let trayQuotes = {}; // for the tray menu
 
-// ─── Flask Lifecycle ─────────────────────────────────────────────────────────
+// Start and stop Flask
 function startFlask() {
   const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
   const scriptPath = IS_DEV
@@ -78,7 +78,7 @@ function showFlaskError() {
   }
 }
 
-// ─── Window ──────────────────────────────────────────────────────────────────
+// Window
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: FULL_WIDTH,
@@ -101,7 +101,7 @@ function createWindow() {
 
   mainWindow.on('closed', () => { mainWindow = null; });
 
-  // Keep tray visible when window is closed (don't quit)
+  // Closing the window keeps it in the tray
   mainWindow.on('close', e => {
     if (tray && !app.isQuitting) {
       e.preventDefault();
@@ -117,14 +117,14 @@ function createWindow() {
   return mainWindow;
 }
 
-// ─── Tray ─────────────────────────────────────────────────────────────────────
+// Tray
 function createTray() {
   let icon;
   const iconPath = path.join(__dirname, 'assets', 'tray-icon.png');
   if (fs.existsSync(iconPath)) {
     icon = nativeImage.createFromPath(iconPath);
   } else {
-    // Programmatic 16x16 teal icon fallback
+    // Teal square if there's no icon file
     icon = createProgrammaticIcon();
   }
   if (process.platform === 'darwin') icon = icon.resize({ width: 16, height: 16 });
@@ -137,7 +137,7 @@ function createTray() {
 }
 
 function createProgrammaticIcon() {
-  // 16x16 PNG with teal color (#00d4aa), generated as a minimal data URI
+  // 16x16 teal PNG
   const base64 = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAiklEQVQ4T2NkIAIw' +
     'EqmHgYGBgZEYNaMGUMsAqjuBYMsJqnsBoQag2gEIe6jiAIIt' +
     'IKoHoIEHqB6geg+oHqB6D6geoHoHqh6gegeoHqB6D6geoHoHqB6B6geoHoHqB6' +
@@ -192,7 +192,7 @@ function buildTopMovers() {
   }));
 }
 
-// ─── Window Controls ─────────────────────────────────────────────────────────
+// Window controls
 function toggleWindow() {
   if (!mainWindow) return;
   if (mainWindow.isVisible()) mainWindow.hide();
@@ -220,19 +220,19 @@ function setFullMode() {
   }
 }
 
-// ─── IPC ─────────────────────────────────────────────────────────────────────
+// Messages from the page
 ipcMain.handle('toggle-always-on-top', () => { toggleAlwaysOnTop(); return alwaysOnTop; });
 ipcMain.handle('set-compact', () => setCompactMode());
 ipcMain.handle('set-full', () => setFullMode());
 ipcMain.handle('get-always-on-top', () => alwaysOnTop);
 
-// Receive quotes from renderer to update tray menu
+// New quotes for the tray menu
 ipcMain.on('quotes-update', (_, quotes) => {
   trayQuotes = quotes;
   updateTrayMenu();
 });
 
-// ─── App Lifecycle ───────────────────────────────────────────────────────────
+// App start and quit
 app.whenReady().then(async () => {
   startFlask();
   const win = createWindow();
@@ -246,16 +246,15 @@ app.whenReady().then(async () => {
 
   createTray();
 
-  // Global shortcut: Cmd/Ctrl+Shift+T to show/hide
+  // Ctrl+Shift+T shows or hides the window
   globalShortcut.register('CommandOrControl+Shift+T', toggleWindow);
 
   app.on('activate', () => { if (!mainWindow?.isVisible()) toggleWindow(); });
 });
 
 app.on('window-all-closed', () => {
-  // On macOS, keep running even with no windows (lives in tray)
+  // Keep running in the tray
   if (process.platform !== 'darwin') {
-    // Still keep alive for tray on Windows/Linux
   }
 });
 

@@ -1,15 +1,7 @@
-/**
- * options_strategies.js — 15 institutional options strategy presets
- * MIT License — https://pg-stock-ticker.up.railway.app
- *
- * Each object contains ALL fields required by the options strategy engine:
- * entry criteria, Greeks targets, risk profile, management rules,
- * position sizing, and questionnaire matching weights.
- */
-
+// Options strategy presets
 const OPTIONS_STRATEGIES = [
 
-  // ── 1. Iron Condor ───────────────────────────────────────────────────────
+  // 1. Iron Condor
   {
     id: 'iron_condor',
     name: 'Iron Condor',
@@ -55,7 +47,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'negative_vega'],
   },
 
-  // ── 2. Iron Butterfly ────────────────────────────────────────────────────
+  // 2. Iron Butterfly
   {
     id: 'iron_butterfly',
     name: 'Iron Butterfly',
@@ -101,7 +93,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'negative_vega'],
   },
 
-  // ── 3. Bull Put Spread ───────────────────────────────────────────────────
+  // 3. Bull Put Spread
   {
     id: 'bull_put_spread',
     name: 'Bull Put Spread',
@@ -147,7 +139,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'delta'],
   },
 
-  // ── 4. Bear Call Spread ──────────────────────────────────────────────────
+  // 4. Bear Call Spread
   {
     id: 'bear_call_spread',
     name: 'Bear Call Spread',
@@ -193,7 +185,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'delta'],
   },
 
-  // ── 5. Jade Lizard ───────────────────────────────────────────────────────
+  // 5. Jade Lizard
   {
     id: 'jade_lizard',
     name: 'Jade Lizard',
@@ -239,7 +231,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'negative_vega'],
   },
 
-  // ── 6. Broken Wing Butterfly (Call) ─────────────────────────────────────
+  // 6. Broken Wing Butterfly (Call)
   {
     id: 'bwb_call',
     name: 'Broken Wing Butterfly (Call)',
@@ -285,7 +277,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta'],
   },
 
-  // ── 7. Broken Wing Butterfly (Put) ──────────────────────────────────────
+  // 7. Broken Wing Butterfly (Put)
   {
     id: 'bwb_put',
     name: 'Broken Wing Butterfly (Put)',
@@ -331,7 +323,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta'],
   },
 
-  // ── 8. Put Ratio Spread (1×2) ────────────────────────────────────────────
+  // 8. Put Ratio Spread (1×2)
   {
     id: 'put_ratio_spread',
     name: 'Put Ratio Spread (1×2)',
@@ -377,7 +369,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'delta', 'negative_vega'],
   },
 
-  // ── 9. Calendar Spread ───────────────────────────────────────────────────
+  // 9. Calendar Spread
   {
     id: 'calendar_spread',
     name: 'Calendar Spread',
@@ -423,7 +415,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'vega'],
   },
 
-  // ── 10. Diagonal Spread ──────────────────────────────────────────────────
+  // 10. Diagonal Spread
   {
     id: 'diagonal_spread',
     name: 'Diagonal Spread',
@@ -469,7 +461,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'delta'],
   },
 
-  // ── 11. Poor Man's Covered Call (PMCC) ──────────────────────────────────
+  // 11. Poor Man's Covered Call (PMCC)
   {
     id: 'pmcc',
     name: "Poor Man's Covered Call",
@@ -515,7 +507,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'delta'],
   },
 
-  // ── 12. Long Call / Long Put ─────────────────────────────────────────────
+  // 12. Long Call / Long Put
   {
     id: 'long_call_put',
     name: 'Long Call / Long Put',
@@ -561,7 +553,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['delta', 'vega'],
   },
 
-  // ── 13. Short Strangle ───────────────────────────────────────────────────
+  // 13. Short Strangle
   {
     id: 'short_strangle',
     name: 'Short Strangle',
@@ -607,7 +599,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'negative_vega'],
   },
 
-  // ── 14. Short Straddle ───────────────────────────────────────────────────
+  // 14. Short Straddle
   {
     id: 'short_straddle',
     name: 'Short Straddle',
@@ -653,7 +645,7 @@ const OPTIONS_STRATEGIES = [
     compatible_greeks_pref: ['theta', 'negative_vega'],
   },
 
-  // ── 15. The Wheel ────────────────────────────────────────────────────────
+  // 15. The Wheel
   {
     id: 'the_wheel',
     name: 'The Wheel',

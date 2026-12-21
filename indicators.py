@@ -1,14 +1,7 @@
-"""
-Technical indicator library for PG Stock Analysis.
+"""Technical indicators. RSI, ATR and ADX use Wilder's smoothing so they match
+TradingView.
 
-Pure functions: pandas Series in, pandas Series (or small float dicts) out.
-No I/O, no global state, no ML — every value is reproducible and explainable.
-All smoothed indicators (RSI, ATR, ADX) use Wilder's smoothing (an EMA with
-alpha = 1/period), which is the definition every charting platform uses, so
-values line up with what users see on TradingView / StockCharts.
-
-Warm-up periods are returned as NaN rather than fabricated, so callers can
-detect "not enough history" with pd.isna().
+Values are NaN until there are enough bars.
 """
 from __future__ import annotations
 
@@ -16,32 +9,25 @@ import numpy as np
 import pandas as pd
 
 
-# ─── Building blocks ──────────────────────────────────────────────────────────
+# Moving averages
 def ema(series: pd.Series, span: int) -> pd.Series:
-    """Standard exponential moving average (adjust=False — recursive form)."""
+    """Exponential moving average"""
     return series.ewm(span=span, adjust=False).mean()
 
 
 def wilder_ema(series: pd.Series, period: int) -> pd.Series:
-    """
-    Wilder's smoothing = an EMA with alpha = 1/period.
+    """Wilder's smoothing, an EMA with alpha = 1/period.
 
-    Uses pandas' C-vectorized ewm (fast — important for the day-by-day
-    backtester). This seeds on the first observation rather than the SMA of the
-    first `period` values; the two conventions differ only during the warm-up
-    and converge to identical values within ~5×period bars, so on real history
-    (250+ bars) the numbers match TradingView / StockCharts. For the exact
-    textbook warm-up value, see `wilder_ema_seeded`.
+    The first few values are a little off from the textbook version but they match
+    after about 5 periods. wilder_ema_seeded is the exact one.
     """
     return series.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
 
 
 def wilder_ema_seeded(series: pd.Series, period: int) -> pd.Series:
-    """
-    Reference implementation of Wilder's smoothing seeded with the SMA of the
-    first `period` observations (the exact textbook definition). Slower (Python
-    recurrence); used for verification, not the hot path. Leading NaNs are
-    skipped; interior NaNs are treated as 0.
+    """Textbook Wilder's smoothing, starts from the average of the first period.
+
+    Slower than wilder_ema, only used to check it.
     """
     arr = series.to_numpy(dtype=float)
     out = np.full(len(arr), np.nan)
@@ -62,7 +48,7 @@ def wilder_ema_seeded(series: pd.Series, period: int) -> pd.Series:
 
 
 def true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
-    """Wilder's True Range = max(H-L, |H-prevC|, |L-prevC|)."""
+    """Biggest of high-low, high-previous close and low-previous close"""
     prev_close = close.shift(1)
     ranges = pd.concat([
         high - low,
@@ -72,12 +58,9 @@ def true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
     return ranges.max(axis=1)
 
 
-# ─── Momentum / oscillators ───────────────────────────────────────────────────
+# Momentum
 def wilder_rsi(closes: pd.Series, period: int = 14) -> pd.Series:
-    """
-    Relative Strength Index using Wilder's smoothing (the canonical definition).
-    Returns a Series in [0, 100]; warm-up bars are NaN.
-    """
+    """RSI from 0 to 100"""
     delta = closes.diff()
     gain = delta.clip(lower=0)
     loss = (-delta).clip(lower=0)
@@ -85,28 +68,24 @@ def wilder_rsi(closes: pd.Series, period: int = 14) -> pd.Series:
     avg_loss = wilder_ema(loss, period)
     rs = avg_gain / avg_loss
     rsi = 100 - (100 / (1 + rs))
-    # When avg_loss == 0 (only gains), RS is inf → RSI 100; pandas yields NaN there.
+    # only gains divides by 0, so RSI is 100
     rsi = rsi.where(avg_loss != 0, 100.0)
-    rsi = rsi.where(avg_gain != 0, rsi)          # keep 0 when only losses
+    rsi = rsi.where(avg_gain != 0, rsi)          # only losses stays 0
     rsi = rsi.mask((avg_gain == 0) & (avg_loss != 0), 0.0)
     return rsi
 
 
 def macd(closes: pd.Series, fast: int = 12, slow: int = 26, signal: int = 9) -> dict:
-    """MACD line, signal line, and histogram (all Series)."""
+    """MACD line, signal line and histogram"""
     line = ema(closes, fast) - ema(closes, slow)
     sig = ema(line, signal)
     hist = line - sig
     return {"macd": line, "signal": sig, "hist": hist}
 
 
-# ─── Trend strength ───────────────────────────────────────────────────────────
+# Trend strength
 def adx(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> dict:
-    """
-    Average Directional Index with +DI / -DI (Wilder).
-    Returns {'adx', 'plus_di', 'minus_di'} as Series. ADX measures trend
-    *strength* regardless of direction; +DI/-DI give the direction.
-    """
+    """ADX is how strong the trend is, +DI and -DI give the direction"""
     up_move = high.diff()
     down_move = -low.diff()
 
@@ -129,23 +108,19 @@ def adx(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> 
     return {"adx": adx_series, "plus_di": plus_di, "minus_di": minus_di}
 
 
-# ─── Volatility ───────────────────────────────────────────────────────────────
+# Volatility
 def atr(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> pd.Series:
-    """Average True Range (Wilder)."""
+    """Average true range"""
     return wilder_ema(true_range(high, low, close), period)
 
 
 def atr_pct(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> pd.Series:
-    """ATR as a percentage of close — comparable across price levels."""
+    """ATR as a percent of price, so tickers can be compared"""
     return atr(high, low, close, period) / close * 100
 
 
 def bollinger(closes: pd.Series, period: int = 20, num_std: float = 2.0) -> dict:
-    """
-    Bollinger Bands plus %B and bandwidth.
-    %B = position within the bands (0 = lower, 1 = upper).
-    bandwidth = (upper - lower) / mid — low values flag a 'squeeze'.
-    """
+    """Bollinger Bands with %B (0 is the lower band, 1 is the upper) and bandwidth"""
     mid = closes.rolling(period, min_periods=period).mean()
     sd = closes.rolling(period, min_periods=period).std(ddof=0)
     upper = mid + num_std * sd
@@ -157,18 +132,17 @@ def bollinger(closes: pd.Series, period: int = 20, num_std: float = 2.0) -> dict
             "pct_b": pct_b, "bandwidth": bandwidth}
 
 
-# ─── Volume flow ──────────────────────────────────────────────────────────────
+# Volume
 def obv(closes: pd.Series, volumes: pd.Series) -> pd.Series:
-    """On-Balance Volume: cumulative volume signed by daily price direction."""
+    """On-balance volume, adds volume on up days and subtracts it on down days"""
     direction = np.sign(closes.diff()).fillna(0.0)
     return (direction * volumes).cumsum()
 
 
 def obv_slope(closes: pd.Series, volumes: pd.Series, window: int = 20) -> float:
-    """
-    Normalised slope of OBV over the last `window` bars (least-squares fit
-    divided by mean |OBV| so the sign and rough magnitude are scale-free).
-    Positive = accumulation, negative = distribution.
+    """Slope of OBV over the last window bars, divided by average OBV.
+
+    Positive means buying, negative means selling.
     """
     o = obv(closes, volumes).dropna()
     if len(o) < window:
@@ -180,9 +154,9 @@ def obv_slope(closes: pd.Series, volumes: pd.Series, window: int = 20) -> float:
     return float(slope / scale)
 
 
-# ─── Position within range ────────────────────────────────────────────────────
+# Range
 def high_low_distance(closes: pd.Series, window: int = 252) -> dict:
-    """Percent distance of the latest close from its trailing high and low."""
+    """Percent from the recent high and low"""
     tail = closes.tail(window)
     hi = float(tail.max())
     lo = float(tail.min())
@@ -196,10 +170,9 @@ def high_low_distance(closes: pd.Series, window: int = 252) -> dict:
 
 
 def momentum_12_1(closes: pd.Series, lookback: int = 252, skip: int = 21) -> float | None:
-    """
-    Academic '12-1' momentum: total return over the trailing `lookback` days
-    EXCLUDING the most recent `skip` days (avoids short-term reversal noise).
-    Returns percent, or None when history is insufficient.
+    """Percent return over lookback days, leaving out the last skip days.
+
+    None if there isn't enough history.
     """
     if len(closes) < lookback + 1:
         return None
@@ -211,7 +184,7 @@ def momentum_12_1(closes: pd.Series, lookback: int = 252, skip: int = 21) -> flo
 
 
 def momentum_simple(closes: pd.Series, n: int = 10) -> float | None:
-    """Plain trailing-n-day percent return."""
+    """Percent return over n days"""
     if len(closes) <= n:
         return None
     prev = float(closes.iloc[-n - 1])

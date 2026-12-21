@@ -1,18 +1,14 @@
-"""
-options_signals.py — Options signal engine
-Black-Scholes Greeks, IVR calculator, ticker scorer, trade builder.
-MIT License — https://pg-stock-ticker.up.railway.app
-"""
+"""Options signals: Black-Scholes, IV rank, scoring and building trades"""
 import math
 from datetime import date, datetime
 import yfinance as yf
 import pandas as pd
 
-# ─── Constants ────────────────────────────────────────────────────────────────
-RISK_FREE_RATE = 0.05   # approximate risk-free rate
-IV_FALLBACK    = 0.25   # 25% IV when options data unavailable
+# Constants
+RISK_FREE_RATE = 0.05   # risk-free rate, estimate
+IV_FALLBACK    = 0.25   # used when there's no options data
 
-# ─── Strategy configs (mirrors options_strategies.js scoring fields) ──────────
+# Strategy settings, keep these matched with options_strategies.js
 STRATEGY_CONFIGS = {
     'iron_condor':      {'ivr_min': 50,   'ivr_max': None, 'rsi_signal': 'neutral',    'iv_regime': 'high', 'trend_requirement': 'consolidating',  'dte_entry': 45,  'profit_target_pct': 50},
     'iron_butterfly':   {'ivr_min': 60,   'ivr_max': None, 'rsi_signal': 'neutral',    'iv_regime': 'high', 'trend_requirement': 'consolidating',  'dte_entry': 30,  'profit_target_pct': 25},
@@ -32,29 +28,22 @@ STRATEGY_CONFIGS = {
 }
 
 
-# ─── Black-Scholes helpers ────────────────────────────────────────────────────
+# Black-Scholes
 def _norm_cdf(x):
-    """Cumulative standard normal distribution (Horner's method approximation)."""
+    """Normal CDF (approximation)"""
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2)))
 
 
 def _norm_pdf(x):
-    """Standard normal probability density function."""
+    """Normal PDF"""
     return math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
 
 
 def bs_greeks(S, K, T, r, sigma, option_type='call'):
-    """
-    Compute Black-Scholes option price and Greeks.
+    """Black-Scholes price and Greeks.
 
-    S      : current underlying price
-    K      : strike price
-    T      : time to expiry in years  (e.g. 45/365)
-    r      : risk-free rate (e.g. 0.05)
-    sigma  : implied volatility (e.g. 0.25 for 25%)
-    option_type : 'call' | 'put'
-
-    Returns dict: price, delta, gamma, theta (per day), vega (per 1% IV move).
+    T is in years and sigma is a decimal (0.25 for 25%).
+    Theta is per day, vega is per 1% move in IV.
     """
     if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
         return {'price': 0.0, 'delta': 0.0, 'gamma': 0.0, 'theta': 0.0, 'vega': 0.0}
@@ -78,7 +67,7 @@ def bs_greeks(S, K, T, r, sigma, option_type='call'):
                  + r * K * discount * _norm_cdf(-d2)) / 365
 
     gamma = n_d1 / (S * sigma * sqrt_T)
-    vega  = S * n_d1 * sqrt_T / 100   # per 1% IV change
+    vega  = S * n_d1 * sqrt_T / 100   # per 1% IV
 
     return {
         'price': round(max(price, 0.0), 4),
@@ -89,15 +78,12 @@ def bs_greeks(S, K, T, r, sigma, option_type='call'):
     }
 
 
-# ─── IVR Calculator ───────────────────────────────────────────────────────────
+# IV rank
 def compute_ivr(ticker_obj):
-    """
-    Compute IV Rank (0-100) and current ATM IV.
+    """Returns (IV rank 0-100, current IV).
 
-    Uses the nearest expiry's ATM implied volatility as "current IV".
-    Approximates the 52-week IV range from rolling 20-day realised vol.
-
-    Returns (ivr: float|None, current_iv: float).
+    There's no free IV history, so this compares current IV to the last year of
+    20-day realized volatility.
     """
     try:
         exps = list(ticker_obj.options)
@@ -111,14 +97,14 @@ def compute_ivr(ticker_obj):
         if spot <= 0:
             return None, IV_FALLBACK
 
-        # ATM IV — average the 4 nearest strikes across calls + puts
+        # Average IV of the 4 closest strikes
         combined = pd.concat([chain.calls, chain.puts])
         combined['dist'] = (combined['strike'] - spot).abs()
         atm_rows = combined.sort_values('dist').head(4)
         ivs = atm_rows['impliedVolatility'].dropna().tolist()
         current_iv = float(pd.Series(ivs).mean()) if ivs else IV_FALLBACK
 
-        # 52-week historical vol range as proxy for IV range
+        # 52-week range of realized vol
         hist = ticker_obj.history(period='1y')
         if len(hist) < 30:
             return None, current_iv
@@ -141,9 +127,9 @@ def compute_ivr(ticker_obj):
         return None, IV_FALLBACK
 
 
-# ─── DTE Helpers ─────────────────────────────────────────────────────────────
+# Days to expiration
 def _dte(exp_str):
-    """Return integer days to expiry from a YYYY-MM-DD string."""
+    """Days until a YYYY-MM-DD date"""
     try:
         exp = datetime.strptime(exp_str, '%Y-%m-%d').date()
         return max(0, (exp - date.today()).days)
@@ -152,20 +138,17 @@ def _dte(exp_str):
 
 
 def _nearest_expiry(exps, target_dte=45):
-    """Return the expiry string closest to target_dte."""
+    """Expiration closest to target_dte"""
     if not exps:
         return None
     return min(exps, key=lambda e: abs(_dte(e) - target_dte))
 
 
-# ─── Trade Builder ────────────────────────────────────────────────────────────
+# Build trades
 def build_trade(symbol, ticker_obj, strategy, spot, iv):
-    """
-    Construct a concrete option trade for a given strategy.
+    """Picks the strikes and legs for a strategy.
 
-    Returns a dict:
-        expiry, dte, legs, credit_debit (+ = credit, - = debit),
-        max_gain, max_loss, profit_target_pct.
+    credit_debit is positive for a credit and negative for a debit.
     """
     try:
         exps = list(ticker_obj.options)
@@ -191,10 +174,9 @@ def build_trade(symbol, ticker_obj, strategy, spot, iv):
         def p(K): return bs_greeks(spot, K, T, r, iv, 'put')
         def rnd(v, pct): return round(spot * pct / (spot * 0.01)) * (spot * 0.01) if spot > 0 else round(spot * pct)
 
-        # Helper: round to nearest clean strike
+        # Round to a real strike
         def strike(pct):
             raw = spot * pct
-            # Round to sensible granularity
             if spot < 20:   return round(raw, 1)
             if spot < 100:  return round(raw / 0.5) * 0.5
             if spot < 500:  return round(raw)
@@ -320,7 +302,7 @@ def build_trade(symbol, ticker_obj, strategy, spot, iv):
             max_loss = round((ps_k - credit) * 100, 2)
 
         elif sid in ('calendar_spread', 'diagonal_spread'):
-            # Near leg (short) + far leg (long)
+            # Sell the near leg, buy the far leg
             far_exps = [e for e in exps if _dte(e) >= target_dte]
             near_exps = [e for e in exps if _dte(e) < target_dte]
             near_exp = _nearest_expiry(near_exps or exps, 30)
@@ -340,7 +322,7 @@ def build_trade(symbol, ticker_obj, strategy, spot, iv):
             max_gain = None
 
         elif sid == 'pmcc':
-            # Poor Man's Covered Call: Buy deep ITM LEAP + Sell near OTM call
+            # Buy a deep ITM LEAP, sell a near OTM call
             leap_k   = strike(0.75)
             short_k  = strike(1.03)
             leap_exps = [e for e in exps if _dte(e) >= 180]
@@ -396,7 +378,7 @@ def build_trade(symbol, ticker_obj, strategy, spot, iv):
             max_loss = None   # unlimited
 
         else:
-            # Generic ATM call for unrecognised strategies
+            # Unknown strategy, just use an ATM call
             atm = strike(1.0)
             c_g = c(atm)
             legs = [{'action': 'BUY', 'type': 'CALL', 'strike': atm, 'qty': 1, 'price': c_g['price']}]
@@ -417,16 +399,12 @@ def build_trade(symbol, ticker_obj, strategy, spot, iv):
         return None
 
 
-# ─── Ticker Scorer ────────────────────────────────────────────────────────────
+# Score a ticker
 def score_ticker(symbol, strategy_id, param_overrides=None):
-    """
-    Score a single ticker against a strategy.
+    """Scores one ticker for a strategy, None if the data is missing.
 
-    param_overrides (dict) may contain:
-        ivr_min, ivr_max, rsi_signal, iv_regime, trend_requirement
-
-    Returns None on data error, else:
-        {ticker, signal, confidence, reasons, spot, current_iv, ivr, rsi, trend, suggested_trade}
+    param_overrides can change ivr_min, ivr_max, rsi_signal, iv_regime and
+    trend_requirement.
     """
     from analysis import compute_rsi
 
@@ -441,7 +419,7 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
         strategy.update(param_overrides)
 
     reasons   = []
-    score_pts = 0   # accumulates to 100
+    score_pts = 0   # out of 100
 
     try:
         t    = yf.Ticker(symbol)
@@ -450,10 +428,10 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
         if spot <= 0:
             return None
 
-        # ── IVR / IV ──────────────────────────────────────────────────────
+        # IV
         ivr, current_iv = compute_ivr(t)
 
-        # ── Price history + technicals ────────────────────────────────────
+        # Price and indicators
         hist = t.history(period='6mo', interval='1d')
         if len(hist) < 20:
             return None
@@ -472,7 +450,7 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
         else:
             trend = 'consolidating'
 
-        # ── Score: IVR (35 pts) ──────────────────────────────────────────
+        # IV rank (35 pts)
         ivr_min = strategy.get('ivr_min')
         ivr_max = strategy.get('ivr_max')
 
@@ -488,7 +466,7 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
             score_pts += 18   # partial credit
             reasons.append('IV data limited — scoring on technicals only')
 
-        # ── Score: RSI (25 pts) ───────────────────────────────────────────
+        # RSI (25 pts)
         rsi_signal = strategy.get('rsi_signal', 'neutral')
         if rsi_signal == 'oversold':
             if rsi < 35:
@@ -518,12 +496,12 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
                 score_pts += 12
                 reasons.append(f'RSI {rsi:.1f} — strategy prefers neutral RSI 35–65')
 
-        # ── Score: Trend (20 pts) ─────────────────────────────────────────
+        # Trend (20 pts)
         trend_req = strategy.get('trend_requirement', 'any')
         if trend_req in ('any', None):
             score_pts += 20
         elif trend_req in ('above_200sma', 'bullish'):
-            # both 'above_200sma' and 'bullish' mean we want uptrend
+            # both of these mean uptrend
             if ma200 is not None and spot > ma200:
                 score_pts += 20
                 reasons.append('Price above MA200 — uptrend confirmed')
@@ -549,7 +527,7 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
                 score_pts += 8
                 reasons.append(f'Trend is {trend} — strategy prefers consolidation')
 
-        # ── Score: IV Regime (20 pts) ─────────────────────────────────────
+        # IV level (20 pts)
         iv_regime = strategy.get('iv_regime', 'any')
         if iv_regime == 'any':
             score_pts += 20
@@ -565,7 +543,7 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
             elif iv_regime == 'low' and ivr >= 40:
                 reasons.append(f'IV elevated (IVR {ivr:.0f}) — strategy wants low IV')
 
-        # ── Clamp and classify ────────────────────────────────────────────
+        # Final signal
         confidence = min(100, max(0, score_pts))
         if confidence >= 65:
             signal = 'OPEN'
@@ -593,12 +571,9 @@ def score_ticker(symbol, strategy_id, param_overrides=None):
         return None
 
 
-# ─── Public API functions ─────────────────────────────────────────────────────
+# Used by app.py
 def recommend_for_strategy(strategy_id, tickers, param_overrides=None):
-    """
-    Score every ticker in `tickers` against `strategy_id`.
-    Returns list sorted by descending confidence, AVOID entries last.
-    """
+    """Scores every ticker, highest confidence first and AVOID last"""
     results = []
     for sym in tickers:
         r = score_ticker(sym.upper().strip(), strategy_id, param_overrides)
@@ -611,10 +586,7 @@ def recommend_for_strategy(strategy_id, tickers, param_overrides=None):
 
 
 def scan_top_n(strategy_id, tickers, n=10, param_overrides=None):
-    """
-    Scan tickers and return top-N by confidence for the given strategy.
-    Only returns OPEN and MONITOR signals.
-    """
+    """Best top_n tickers, OPEN and MONITOR only"""
     all_results = recommend_for_strategy(strategy_id, tickers, param_overrides)
     filtered = [r for r in all_results if r['signal'] in ('OPEN', 'MONITOR')]
     return filtered[:n]

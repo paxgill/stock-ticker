@@ -13,7 +13,7 @@ class WatchlistItem(db.Model):
     notes = db.Column(db.Text, default="")
     alert_direction = db.Column(db.String(10))
     alert_price = db.Column(db.Float)
-    tags = db.Column(db.String(255))   # comma-separated free-form tags
+    tags = db.Column(db.String(255))   # comma separated
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     def to_dict(self):
@@ -46,7 +46,7 @@ class AnalysisProfile(db.Model):
     momentum_days = db.Column(db.Integer, default=10)
     max_trades_per_day = db.Column(db.Integer, default=3)
     is_active = db.Column(db.Boolean, default=False)
-    preset_key = db.Column(db.String(40))  # set when created from a research preset
+    preset_key = db.Column(db.String(40))  # set if it came from a preset
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -149,7 +149,7 @@ class FMPCache(db.Model):
 
 
 class QuoteCache(db.Model):
-    """Last fetched quote payload per symbol — serves stale data on yfinance outage."""
+    """Last quote for each ticker, used when yfinance is down"""
     __tablename__ = "quote_cache"
     id = db.Column(db.Integer, primary_key=True)
     symbol = db.Column(db.String(16), unique=True, nullable=False, index=True)
@@ -164,7 +164,7 @@ class QuoteCache(db.Model):
 
 
 class PricesDaily(db.Model):
-    """Adjusted + raw daily OHLC cache so forward-return reads never hit the network."""
+    """Daily prices, saved so the scoreboard doesn't have to fetch them"""
     __tablename__ = "prices_daily"
     id = db.Column(db.Integer, primary_key=True)
     symbol = db.Column(db.String(16), nullable=False, index=True)
@@ -178,7 +178,7 @@ class PricesDaily(db.Model):
 
 
 class SignalSnapshot(db.Model):
-    """A point-in-time signal record (backfilled or live-captured) for accuracy scoring."""
+    """One signal for one ticker on one day"""
     __tablename__ = "signal_snapshots"
     id = db.Column(db.Integer, primary_key=True)
     symbol = db.Column(db.String(16), nullable=False, index=True)
@@ -193,8 +193,8 @@ class SignalSnapshot(db.Model):
     had_ma200 = db.Column(db.Boolean, default=True)
     profile_id = db.Column(db.Integer)
     preset_key = db.Column(db.String(40))
-    profile_key = db.Column(db.String(48), nullable=False)   # coalesce(profile_id, preset_key, 'active')
-    source = db.Column(db.String(8))                          # 'backfill' | 'live'
+    profile_key = db.Column(db.String(48), nullable=False)   # preset_key, profile_id or 'active'
+    source = db.Column(db.String(8))                          # 'backfill' or 'live'
     ret_1d = db.Column(db.Float)
     ret_5d = db.Column(db.Float)
     ret_10d = db.Column(db.Float)
@@ -228,7 +228,7 @@ class SignalSnapshot(db.Model):
 
 
 class AlertEvent(db.Model):
-    """A recorded alert trigger (from the server-side alert engine or client)."""
+    """An alert that fired"""
     __tablename__ = "alert_events"
     id = db.Column(db.Integer, primary_key=True)
     symbol = db.Column(db.String(16), nullable=False, index=True)

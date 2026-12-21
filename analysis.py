@@ -1,12 +1,7 @@
-"""
-Regime-aware, rule-based trade suggestion engine.
+"""Signal engine. Rule-based, no ML.
 
-All logic is transparent and explainable — no ML, no black boxes. Every signal
-contributes a score in [-1, +1] with a human-readable reason; confidence is a
-regime-adjusted weighted mean mapped to 0-100, gated by two confirmation rules.
-
-NOTE: output is algorithmic and is NOT financial advice. Users must do their own
-research. The same disclaimer (DISCLAIMER) is surfaced in the UI.
+Each indicator gives a score from -1 to 1 and a reason. The weighted average
+becomes a 0-100 confidence. Not financial advice.
 """
 from __future__ import annotations
 
@@ -22,9 +17,9 @@ DISCLAIMER = (
 )
 
 
-# ─── Legacy helpers (kept for options_signals.py and /api/quote) ──────────────
+# Old helpers, options_signals.py and /api/quote still use these
 def compute_rsi(closes: pd.Series, period: int = 14) -> float:
-    """Simple-moving-average RSI (legacy). New engine uses Wilder RSI."""
+    """RSI with a simple moving average. The signal engine uses wilder_rsi instead."""
     delta = closes.diff()
     gain = delta.clip(lower=0)
     loss = (-delta).clip(lower=0)
@@ -37,7 +32,7 @@ def compute_rsi(closes: pd.Series, period: int = 14) -> float:
 
 
 def compute_rvol(volumes: pd.Series, period: int = 20) -> float:
-    """Relative volume: latest bar vs N-bar average."""
+    """Latest volume vs the N-day average"""
     if len(volumes) < period:
         return 1.0
     avg = float(volumes.tail(period).mean())
@@ -55,10 +50,7 @@ def rvol_tier(rvol: float) -> str:
 
 
 def smooth_prices(closes: pd.Series, window_size: int = 5, smooth_type: str = "mean") -> pd.Series:
-    """
-    Causal (no look-ahead) rolling smoothing of a price Series. Returns a
-    same-length Series; warm-up bars use whatever data is available (min_periods=1).
-    """
+    """Rolling average that only looks backward"""
     if window_size <= 1:
         return closes.copy()
     if smooth_type == "median":
@@ -66,13 +58,13 @@ def smooth_prices(closes: pd.Series, window_size: int = 5, smooth_type: str = "m
     return closes.rolling(window=window_size, min_periods=1).mean()
 
 
-# ─── Small numeric helpers ────────────────────────────────────────────────────
+# Number helpers
 def _clip(x: float, lo: float = -1.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, x))
 
 
 def _last(series: pd.Series, default=None):
-    """Last non-NaN value of a Series, or default."""
+    """Last value that isn't NaN, or default"""
     if series is None or len(series) == 0:
         return default
     s = series.dropna()
@@ -87,10 +79,10 @@ def _dir(score: float) -> str:
     return "neutral"
 
 
-# ─── Regime detection (Phase 2b) ──────────────────────────────────────────────
+# Regime (trending/ranging and calm/volatile)
 REGIME_FAMILY_MULT = {
-    # family weight multipliers — trend signals fail in ranges, mean-reversion
-    # signals fail in trends, so reliability is regime-dependent.
+    # Trend signals fail in ranges and mean reversion fails in trends,
+    # so the weights change with the regime
     "Trending / calm":     {"trend": 1.0, "momentum": 1.0, "volume_flow": 1.0, "oscillator": 0.7},
     "Trending / volatile": {"trend": 1.0, "momentum": 1.0, "volume_flow": 1.0, "oscillator": 0.7},
     "Ranging / calm":      {"trend": 0.5, "momentum": 0.7, "volume_flow": 1.0, "oscillator": 1.3},
@@ -98,17 +90,16 @@ REGIME_FAMILY_MULT = {
     "Undetermined":        {"trend": 1.0, "momentum": 1.0, "volume_flow": 1.0, "oscillator": 1.0},
 }
 REGIME_HAIRCUT = {"Trending / volatile": 0.85, "Ranging / volatile": 0.70}
-REGIME_STOP_MULT = {  # ATR multiple for suggested stops
+REGIME_STOP_MULT = {  # ATR multiple for the stop
     "Trending / calm": 1.5, "Trending / volatile": 2.0,
     "Ranging / calm": 1.2, "Ranging / volatile": 1.2, "Undetermined": 1.5,
 }
 
 
 def detect_regime(hist: pd.DataFrame) -> dict:
-    """
-    Classify the latest bar into one of four regimes using ADX (trend strength)
-    and ATR% relative to its own 50-day median (volatility). Returns the label,
-    its inputs, the directional bias, and the per-family weight multipliers.
+    """Labels the latest bar as one of four regimes.
+
+    ADX gives trend strength. ATR% vs its 50-day median gives volatility.
     """
     out = {
         "label": "Undetermined", "adx": None, "plus_di": None, "minus_di": None,
@@ -129,7 +120,7 @@ def detect_regime(hist: pd.DataFrame) -> dict:
     plus_di = _last(adx_d["plus_di"])
     minus_di = _last(adx_d["minus_di"])
 
-    atr_series = ind.atr(high, low, close, 14)        # absolute ATR (reused downstream)
+    atr_series = ind.atr(high, low, close, 14)        # used again later
     atr_val = _last(atr_series)
     atr_pct_series = atr_series / close * 100
     atr_pct_val = _last(atr_pct_series)
@@ -168,18 +159,12 @@ def detect_regime(hist: pd.DataFrame) -> dict:
     return out
 
 
-# ─── Composite scoring engine (Phase 2c) ──────────────────────────────────────
+# Scoring
 RISK_PCT = {"Conservative": 0.5, "Moderate": 1.0, "Aggressive": 2.0}
 
 
 def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | None:
-    """
-    Regime-aware composite analysis. Returns a signal dict (or None on
-    insufficient data) that is backward compatible with the existing UI
-    (signal/confidence/reasoning/signals[]/price/thresholds) and adds regime,
-    family contributions, confirmation outcomes, a suggested stop, and a
-    position-size hint.
-    """
+    """Scores one ticker and returns the signal dict, or None if there isn't enough data"""
     if hist is None or len(hist) < 20:
         return None
     if not {"High", "Low", "Close", "Volume"}.issubset(hist.columns):
@@ -201,12 +186,12 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
     regime = detect_regime(hist)
     fam_mult = regime["family_mult"]
 
-    # ── Indicator values ──────────────────────────────────────────────────────
+    # Indicators
     rsi = _last(ind.wilder_rsi(closes, 14), 50.0)
     macd_d = ind.macd(closes)
     macd_hist = _last(macd_d["hist"], 0.0)
     macd_line = _last(macd_d["macd"], 0.0)
-    # Reuse the ATR already computed during regime detection (avoids recompute)
+    # already computed in detect_regime
     atr_val = regime["atr"] if regime["atr"] is not None else _last(ind.atr(highs, lows, closes, 14), 0.0)
     bb = ind.bollinger(closes, 20, 2)
     pct_b = _last(bb["pct_b"], 0.5)
@@ -218,10 +203,10 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
     ma50 = float(closes.tail(50).mean()) if len(closes) >= 50 else None
     ma200 = float(closes.tail(200).mean()) if len(closes) >= 200 else None
 
-    # ── Build signals grouped by family ───────────────────────────────────────
-    members: list[dict] = []   # each: name, family, score[-1,1], reason, extras
+    # Signals by family
+    members: list[dict] = []   # each has name, family, score, reason, extras
 
-    # TREND family ------------------------------------------------------------
+    # Trend
     if ma50 is not None:
         golden = death = False
         if ma200 is not None:
@@ -259,7 +244,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
                    f"{'bullish' if macd_score > 0 else 'bearish' if macd_score < 0 else 'flat'} momentum"),
     })
 
-    # ADX / DI direction
+    # ADX direction
     if regime["adx"] is not None:
         adx_v = regime["adx"]
         if adx_v >= 20 and regime["plus_di"] is not None:
@@ -272,7 +257,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
             reason = f"ADX {adx_v:.0f} — no decisive trend (range conditions)"
         members.append({"name": "ADX / DI", "family": "trend", "score": adx_score, "reason": reason})
 
-    # MOMENTUM family ---------------------------------------------------------
+    # Momentum
     if mom12 is not None:
         m12s = _clip(mom12 / 30.0)
         members.append({"name": "12-1 Momentum", "family": "momentum", "score": m12s,
@@ -283,7 +268,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
         members.append({"name": "Short Momentum", "family": "momentum", "score": mns,
                         "reason": f"{n}-day return {mom_n:+.1f}%"})
 
-    # VOLUME-FLOW family ------------------------------------------------------
+    # Volume
     obv_score = _clip(obv_sl * 4.0)
     members.append({"name": "OBV Flow", "family": "volume_flow", "score": obv_score,
                     "reason": (f"On-balance volume slope {obv_sl:+.3f} — "
@@ -304,11 +289,11 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
         members.append({"name": "Volume Spike", "family": "volume_flow", "score": vscore,
                         "reason": reason, "vol_ratio": round(vol_ratio, 2), "rvol": round(rvol, 2)})
 
-    # OSCILLATOR family -------------------------------------------------------
+    # Oscillators
     ob = float(profile.get("rsi_overbought", 70))
     os_ = float(profile.get("rsi_oversold", 30))
     if regime["trending"]:
-        # Pullback timer: in an uptrend a low RSI is a buy-the-dip, not a reversal.
+        # Low RSI in an uptrend is a dip to buy, not a reversal
         trend_up = regime["direction"] != "down"
         if trend_up:
             if rsi < 40:
@@ -326,7 +311,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
                 rsi_score, note = -0.2, "weak in downtrend"
         rsi_reason = f"RSI {rsi:.0f} — {note} (pullback timer)"
     else:
-        # Mean-reversion: extremes lead price back toward the mean.
+        # Extremes tend to come back to the average
         if rsi <= os_:
             rsi_score = 1.0
         elif rsi >= ob:
@@ -343,7 +328,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
     members.append({"name": "Bollinger %B", "family": "oscillator", "score": bscore,
                     "reason": (f"%B {pct_b:.2f} — near {'lower band (cheap)' if pct_b < 0.5 else 'upper band (rich)'}")})
 
-    # ── Aggregate into families ───────────────────────────────────────────────
+    # Combine into families
     base_weights = {
         "trend": float(profile.get("ma_weight", 0.25)),
         "momentum": float(profile.get("momentum_weight", 0.25)),
@@ -370,9 +355,9 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
     total_w = sum(f["eff_weight"] for f in families.values())
     if total_w <= 0:
         return None
-    weighted = sum(f["eff_weight"] * f["score"] for f in families.values()) / total_w  # [-1,1]
+    weighted = sum(f["eff_weight"] * f["score"] for f in families.values()) / total_w  # -1 to 1
 
-    # ── Confidence 0-100 with regime haircut + thin-volume dampening ──────────
+    # Confidence 0-100, lower in rough regimes or on low volume
     confidence = (weighted + 1) / 2 * 100
     haircut = regime["haircut"]
     if haircut != 1.0:
@@ -381,7 +366,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
         confidence = confidence + (50 - confidence) * 0.20
     confidence = round(confidence)
 
-    # ── Thresholds (kept) ─────────────────────────────────────────────────────
+    # Thresholds
     risk = profile.get("risk_tolerance", "Moderate")
     thresholds = {
         "Conservative": {"buy": 75, "sell": 28},
@@ -392,21 +377,21 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
 
     proposed = "BUY" if confidence >= t["buy"] else "SELL" if confidence <= t["sell"] else "HOLD"
 
-    # ── Confirmation rules (Phase 2c) ─────────────────────────────────────────
+    # Confirmation rules
     overall_dir = np.sign(weighted)
     agreeing = [f for f, d in families.items()
                 if np.sign(d["score"]) == overall_dir and abs(d["score"]) > 0.15]
     confirm_notes = []
     capped = False
 
-    # Rule (i): a BUY/SELL needs ≥2 independent families agreeing.
+    # 1: BUY/SELL needs at least 2 families to agree
     if proposed in ("BUY", "SELL") and len(agreeing) < 2:
         confirm_notes.append(
             f"Only {len(agreeing)} signal family agrees — needs 2 to confirm; capped to HOLD")
         proposed = "HOLD"
         capped = True
 
-    # Rule (ii): a signal against the prevailing regime trend is capped at HOLD.
+    # 2: signals against the trend get capped at HOLD
     regime_gate = False
     if regime["direction"] == "up" and proposed == "SELL":
         confirm_notes.append("SELL opposes an up-trending regime — capped to HOLD")
@@ -417,7 +402,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
 
     signal = proposed
 
-    # ── Suggested stop + position size (illustrative) ─────────────────────────
+    # Stop and position size
     stop = None
     sizing = None
     if atr_val > 0:
@@ -445,7 +430,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
                      else "Illustrative only."),
         }
 
-    # ── UI-compatible signals[] (direction strings + reasons) ─────────────────
+    # Signal list for the UI
     all_signals = []
     for m in members:
         sig = {
@@ -460,7 +445,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
                 sig[extra] = m[extra]
         all_signals.append(sig)
 
-    # reasoning summary: strongest-contributing families
+    # Summary from the strongest families
     ranked_fams = sorted(families.items(), key=lambda kv: abs(kv[1]["contribution"]), reverse=True)
     fam_label = {"trend": "Trend", "momentum": "Momentum",
                  "volume_flow": "Volume flow", "oscillator": "Oscillator"}
@@ -480,7 +465,6 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
         "risk_tolerance": risk,
         "rvol":           round(rvol, 2),
         "rvol_tier":      rvol_label,
-        # ── new in Phase 2 ──
         "regime":         regime,
         "families":       families,
         "weighted_score": round(weighted, 3),
@@ -498,9 +482,9 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
     }
 
 
-# ─── Shared point-in-time primitive (Phase 6) ─────────────────────────────────
-# Bounded trailing window — big enough for MA200 (200) and 12-1 momentum (253)
-# plus headroom. Identical to the backtester's window so results match exactly.
+# Replay past signals
+# Enough bars for MA200 and 12-1 momentum (253). The backtester uses
+# the same window so the results match.
 _REPLAY_LOOKBACK = 256
 
 
@@ -510,24 +494,15 @@ def _bar_date(idx_val):
 
 def replay_signals(symbol: str, history: pd.DataFrame, profile: dict,
                    as_of=None, since=None) -> list:
-    """
-    The single point-in-time signal engine. For each trading day (or only the day
-    of `as_of` when given), returns the analysis the engine WOULD have produced
-    using ONLY bars with date <= that day. The backtester, scoreboard backfill,
-    live snapshotter, and time machine all call this — one code path, so lookahead
-    bias can hide in exactly one place (and is proven absent by the lookahead test).
+    """Runs the signal engine on past days using only the bars up to each day.
 
-    `history` must be a DatetimeIndex DataFrame of SPLIT/DIVIDEND-ADJUSTED OHLCV
-    used for all math. If it carries a 'CloseRaw' column, the as-traded close is
-    surfaced for display (never used in math).
+    The backtester, scoreboard and time machine all use this, so there's one
+    place to check for lookahead. test_scoreboard.py tests it.
 
-    Each record:
-      snapshot_date, bar_index, n_bars, had_ma200,
-      price_close_adj, price_close_raw, price_next_open_adj,
-      signal, confidence, signed_score, regime, analysis (full dict or None)
-    Records whose engine output is None (insufficient bars) are still returned for
-    the single-`as_of` case (so availability can be reported); the multi-day scan
-    skips them.
+    history needs split-adjusted OHLCV with a DatetimeIndex. CloseRaw is optional
+    and only for display.
+
+    Days without enough bars are skipped, unless as_of asks for that exact day.
     """
     if history is None or history.empty:
         return []
@@ -545,7 +520,7 @@ def replay_signals(symbol: str, history: pd.DataFrame, profile: dict,
         target = date.fromisoformat(str(as_of)[:10]) if not isinstance(as_of, date) else as_of
         idxs = [i for i in range(n) if _bar_date(dates[i]) <= target]
         if not idxs:
-            return []                      # entirely before this symbol's history
+            return []                      # before this ticker's history starts
         indices = [idxs[-1]]
     else:
         since_d = None
@@ -557,7 +532,7 @@ def replay_signals(symbol: str, history: pd.DataFrame, profile: dict,
     single = as_of is not None
     for i in indices:
         sub = hist.iloc[max(0, i - _REPLAY_LOOKBACK + 1): i + 1]
-        res = analyze_ticker(symbol, sub, profile)   # point-in-time: bars <= day i only
+        res = analyze_ticker(symbol, sub, profile)   # only bars up to day i
         if res is None and not single:
             continue
         records.append({
@@ -582,26 +557,10 @@ def detect_surge_crash(
     detect_type: str = "surge",
     num_output: int = 5,
 ) -> tuple[list[str], list[float]]:
-    """
-    Find the largest single-day price moves in a yfinance history DataFrame.
+    """Finds the biggest one-day moves, measured close minus open.
 
-    A daily move is defined as  Close - Open  for that bar, which captures
-    the intraday directional range without being distorted by overnight gaps.
-
-    Parameters
-    ----------
-    hist        : pd.DataFrame — yfinance .history() result with 'Open' and
-                  'Close' columns; the index must be DatetimeIndex or
-                  date-castable.
-    detect_type : 'surge'  — largest positive  (Close > Open) days, biggest first
-                  'crash'  — largest negative  (Close < Open) days, most-negative first
-    num_output  : int — how many results to return (clamped to available rows)
-
-    Returns
-    -------
-    (dates, changes) — two parallel lists
-        dates   : list[str]   ISO date strings ('YYYY-MM-DD')
-        changes : list[float] daily Close-Open dollar change, sorted by magnitude
+    detect_type is 'surge' for gains or 'crash' for losses.
+    Returns (dates, changes) with the biggest move first.
     """
     if hist is None or hist.empty:
         return [], []
@@ -648,10 +607,9 @@ DEFAULT_PROFILE = {
 }
 
 
-# ─── Research-grounded presets (Phase 2d) ─────────────────────────────────────
-# Each preset describes the STYLE of research it follows — no claim of
-# endorsement by any firm. Weights map onto the four signal families
-# (ma_weight=trend, momentum_weight, volume_weight=flow, rsi_weight=oscillator).
+# Research presets
+# Based on styles of research, not endorsed by any firm.
+# ma_weight is trend, volume_weight is flow, rsi_weight is oscillator.
 PRESETS = {
     "momentum_12_1": {
         "key": "momentum_12_1",
@@ -719,7 +677,7 @@ PRESETS = {
 
 
 def preset_to_profile(key: str, name: str | None = None) -> dict | None:
-    """Build an AnalysisProfile-shaped dict from a preset key."""
+    """Turns a preset into a profile dict"""
     p = PRESETS.get(key)
     if not p:
         return None

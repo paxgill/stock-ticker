@@ -1,10 +1,6 @@
-"""
-FIFO lot accounting for the trade journal.
+"""FIFO P&L for the trade journal.
 
-Pure functions over a list of trade dicts so they can be unit-tested without a
-database. A "trade" is {action, shares, price, date} where action is one of
-Buy / Sell / Short / Cover (we account Buy→Sell long lots here; Short/Cover are
-treated symmetrically as negative lots).
+A trade is {action, shares, price, date}. Shorts are negative lots.
 """
 from __future__ import annotations
 
@@ -16,9 +12,9 @@ def _ordered(trades: list) -> list:
 
 
 def build_open_lots(trades: list) -> deque:
-    """
-    Replay Buys/Sells in date order and return the FIFO queue of still-open long
-    lots as a deque of [shares, price]. Sells consume the oldest lots first.
+    """Goes through the trades in order and returns the open lots as [shares, price].
+
+    Sells use up the oldest lots first.
     """
     lots: deque = deque()
     for t in _ordered(trades):
@@ -38,12 +34,12 @@ def build_open_lots(trades: list) -> deque:
                 remaining -= take
                 if lot[0] <= 1e-9:
                     lots.popleft()
-            # oversell with no lots → ignored (can't realize against nothing)
+            # sold more than we had, ignore the rest
     return lots
 
 
 def fifo_realized(open_lots: deque, sell_shares: float, sell_price: float) -> float:
-    """Realized P&L for selling `sell_shares` at `sell_price` against FIFO lots."""
+    """P&L from selling sell_shares at sell_price"""
     remaining = float(sell_shares)
     pnl = 0.0
     lots = deque([list(l) for l in open_lots])   # copy
@@ -59,7 +55,7 @@ def fifo_realized(open_lots: deque, sell_shares: float, sell_price: float) -> fl
 
 
 def blended_cost(open_lots: deque) -> tuple[float, float]:
-    """Return (total_shares, weighted_avg_cost) of the open lots."""
+    """Total shares and average cost of the open lots"""
     total = sum(l[0] for l in open_lots)
     if total <= 0:
         return 0.0, 0.0
@@ -68,10 +64,7 @@ def blended_cost(open_lots: deque) -> tuple[float, float]:
 
 
 def fifo_preview(prior_trades: list, sell_shares: float, sell_price: float) -> dict:
-    """
-    Given the prior trades for one symbol, compute the realized P&L of a new sell
-    plus the blended cost basis of the open lots it would consume from.
-    """
+    """P&L and cost basis for a new sell, given the earlier trades"""
     lots = build_open_lots(prior_trades)
     shares, cost = blended_cost(lots)
     realized = fifo_realized(lots, sell_shares, sell_price)

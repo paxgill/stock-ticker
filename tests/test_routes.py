@@ -6,14 +6,14 @@ import app as appmod
 
 client = appmod.app.test_client()
 
-# /api/presets
+# List presets
 r = client.get("/api/presets")
 assert r.status_code == 200
 presets = r.get_json()
 assert len(presets) == 5 and all("believes" in p and "weights" in p for p in presets)
 print(f"PASS: /api/presets returns {len(presets)} presets with methodology notes")
 
-# /api/profiles/from-preset/<key>
+# Profile from a preset
 r = client.post("/api/profiles/from-preset/trend_following", json={"is_active": True})
 assert r.status_code == 201, r.get_data(as_text=True)
 prof = r.get_json()
@@ -21,17 +21,17 @@ assert prof["preset_key"] == "trend_following" and prof["is_active"]
 assert abs(prof["ma_weight"] - 0.55) < 1e-6
 print(f"PASS: from-preset created profile id={prof['id']} preset={prof['preset_key']}")
 
-# unknown preset -> 404
+# bad preset gives 404
 r = client.post("/api/profiles/from-preset/nope", json={})
 assert r.status_code == 404
 print("PASS: unknown preset -> 404")
 
-# preset_key persisted in /api/profiles
+# preset gets saved
 r = client.get("/api/profiles")
 assert any(p.get("preset_key") == "trend_following" for p in r.get_json())
 print("PASS: preset_key persisted and serialized")
 
-# /api/backtest with monkeypatched fetch_history (offline)
+# Backtest with fake history
 def make_hist(closes):
     closes = pd.Series(closes, dtype=float)
     idx = pd.date_range("2021-06-01", periods=len(closes), freq="B")
@@ -58,12 +58,12 @@ print(f"PASS: /api/backtest -> {s['trades']} trades, "
       f"strat {s['total_return_pct']}% vs B&H {s['buy_hold_return_pct']}%, "
       f"DD {s['max_drawdown_pct']}%, curve {len(bt['equity_curve'])} pts")
 
-# missing symbol -> 400
+# no symbol gives 400
 r = client.post("/api/backtest", json={})
 assert r.status_code == 400
 print("PASS: backtest missing symbol -> 400")
 
-# /api/suggestions includes new regime field (offline single ticker)
+# Suggestions include the regime
 with appmod.app.app_context():
     appmod.WatchlistItem.query.delete()
     appmod.db.session.add(appmod.WatchlistItem(symbol="TEST", name="Test"))
@@ -75,7 +75,7 @@ assert "suggested_stop" in sg[0] and "families" in sg[0]
 print(f"PASS: /api/suggestions enriched — regime='{sg[0]['regime']['label']}' "
       f"signal={sg[0]['signal']} conf={sg[0]['confidence']}")
 
-# cleanup
+# clean up
 with appmod.app.app_context():
     appmod.AnalysisProfile.query.delete()
     appmod.WatchlistItem.query.delete()

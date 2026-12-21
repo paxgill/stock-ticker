@@ -16,7 +16,7 @@ def make_hist(closes, vol=1_000_000):
 
 rng = np.random.default_rng(42)
 
-# ── Clean uptrend ──
+# Uptrend
 up = 50 + np.cumsum(np.abs(rng.normal(0.25, 0.15, 300)))
 h_up = make_hist(up)
 reg = detect_regime(h_up)
@@ -29,7 +29,7 @@ assert reg["direction"] == "up"
 assert res["signal"] in ("BUY", "HOLD")
 assert res["suggested_stop"]["side"] == "long"
 
-# ── Range-bound (choppy noise around a constant — no sustained direction) ──
+# Ranging
 rangey = 100 + rng.normal(0, 1.0, 300)
 h_rg = make_hist(rangey)
 reg = detect_regime(h_rg)
@@ -39,7 +39,7 @@ print(f"  signal={res['signal']} conf={res['confidence']} osc_mult={reg['family_
 assert not reg["trending"], "oscillating series should be ranging"
 assert reg["family_mult"]["oscillator"] >= 1.0, "ranging boosts oscillator weight"
 
-# ── Downtrend: BUY must be gated to HOLD ──
+# Downtrend, BUY should turn into HOLD
 dn = 150 - np.cumsum(np.abs(rng.normal(0.25, 0.15, 300)))
 h_dn = make_hist(dn)
 reg = detect_regime(h_dn)
@@ -48,16 +48,14 @@ print(f"Downtrend regime: {reg['label']} dir={reg['direction']} signal={res['sig
 assert reg["direction"] == "down"
 assert res["signal"] != "BUY", "BUY must be gated against a down-trending regime"
 
-# ── Whipsaw: should not produce high-confidence BUY without 2 families ──
+# Whipsaw, no confident BUY from one family
 whip = 100 + np.cumsum(rng.normal(0, 1.2, 300))
 h_wp = make_hist(whip)
 res = analyze_ticker("WP", h_wp, DEFAULT_PROFILE)
 print(f"Whipsaw: signal={res['signal']} conf={res['confidence']} capped={res['confirmations']['capped_to_hold']}")
 
-# ── Confirmation rule: synthetic strong-but-single-family can't BUY ──
-# (covered structurally above)
 
-# ── Presets sane: weights sum ~1.0 ──
+# Preset weights add up to 1
 for k, p in PRESETS.items():
     s = p["ma_weight"] + p["momentum_weight"] + p["volume_weight"] + p["rsi_weight"]
     assert abs(s - 1.0) < 0.001, f"preset {k} weights sum {s}"
@@ -65,13 +63,13 @@ for k, p in PRESETS.items():
     assert prof["preset_key"] == k
 print(f"PASS: all {len(PRESETS)} presets have valid weights summing to 1.0")
 
-# ── Backward-compat: required UI keys present ──
+# Keys the UI needs
 for key in ("symbol", "signal", "confidence", "reasoning", "signals", "price", "thresholds", "rvol", "rvol_tier"):
     assert key in res, f"missing UI key {key}"
 assert all("direction" in s and "name" in s and "reason" in s for s in res["signals"])
 print("PASS: backward-compatible UI keys present")
 
-# ── Disclaimer present ──
+# Disclaimer
 assert "advice" in res["disclaimer"].lower()
 print("PASS: disclaimer attached")
 

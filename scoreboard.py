@@ -1,28 +1,18 @@
-"""
-Signal Scoreboard methodology (Phase 6) — pure, testable statistics.
-
-Every credibility claim of the scoreboard rests on this file getting the math
-right and reporting it honestly: point-in-time forward returns, hit rate (with a
-relative-to-benchmark variant), and rank Information Coefficient. No lookahead is
-possible here because we only ever join a snapshot to PRICES THAT CAME AFTER IT.
-"""
+"""Math for the scoreboard: forward returns, hit rate and IC"""
 from __future__ import annotations
 
 import pandas as pd
 
-HORIZONS = [1, 5, 10, 20]          # trading days ≈ 1d, 1w, 2w, 1m
-LOW_SAMPLE = 20                    # n below this is "noisy"
+HORIZONS = [1, 5, 10, 20]          # trading days: 1 day, 1 week, 2 weeks, 1 month
+LOW_SAMPLE = 20                    # fewer samples than this is noisy
 
 
-# ─── Forward returns ──────────────────────────────────────────────────────────
+# Forward returns
 def forward_returns(prices: list, idx: int, horizons=HORIZONS) -> dict:
-    """
-    `prices` is an ascending list of {"close": adj_close, "open": adj_open} for one
-    symbol; `idx` is the snapshot's position in it. Returns, per horizon H:
-      ret_cc  = close[t+H]/close[t] - 1                  (close-to-close)
-      ret_no  = close[t+H]/open[t+1] - 1                 (next-open execution)
-      matured = t+H <= last available bar
-    A horizon that is not yet matured returns None for its values (never 0).
+    """Returns after the signal at idx for each horizon.
+
+    cc is close to close. no is from the next open, since that's the soonest you
+    could buy. Both are None if that day hasn't happened yet.
     """
     out = {}
     n = len(prices)
@@ -41,7 +31,7 @@ def forward_returns(prices: list, idx: int, horizons=HORIZONS) -> dict:
 
 
 def matured_through(prices_len: int, idx: int, horizons=HORIZONS) -> int:
-    """Largest horizon fully matured for a snapshot at position idx."""
+    """Longest horizon that has already finished"""
     best = 0
     for H in horizons:
         if idx + H < prices_len:
@@ -49,20 +39,20 @@ def matured_through(prices_len: int, idx: int, horizons=HORIZONS) -> int:
     return best
 
 
-# ─── Hit rate ─────────────────────────────────────────────────────────────────
+# Hit rate
 def hit_absolute(signal: str, ret) -> int | None:
-    """1 = correct direction vs 0, 0 = wrong, None = excluded (HOLD or pending)."""
+    """1 if the direction was right, 0 if wrong, None for HOLD or not finished"""
     if ret is None:
         return None
     if signal == "BUY":
         return 1 if ret > 0 else 0
     if signal == "SELL":
         return 1 if ret < 0 else 0
-    return None                      # HOLD makes no directional claim
+    return None                      # HOLD isn't a prediction
 
 
 def hit_relative(signal: str, ret, bench_ret) -> int | None:
-    """Hit measured against the benchmark over the identical window."""
+    """Same as hit_absolute but compared to the benchmark"""
     if ret is None or bench_ret is None:
         return None
     rel = ret - bench_ret
@@ -74,7 +64,7 @@ def hit_relative(signal: str, ret, bench_ret) -> int | None:
 
 
 def hit_rate(values: list) -> dict:
-    """Aggregate a list of hit_absolute/relative results (1/0/None)."""
+    """Hit rate from a list of 1, 0 and None"""
     vals = [v for v in values if v is not None]
     n = len(vals)
     return {
@@ -84,17 +74,14 @@ def hit_rate(values: list) -> dict:
     }
 
 
-# ─── Information Coefficient (Spearman rank) ──────────────────────────────────
+# Information coefficient
 def rank_ic(scores: list, rets: list) -> dict:
-    """
-    Spearman rank correlation between signed scores and realized returns.
-    Returns {ic, n, low_sample, interpretation}. None ic when undefined.
-    """
+    """Spearman correlation between the scores and the returns that followed"""
     df = pd.DataFrame({"s": scores, "r": rets}).dropna()
     n = len(df)
     if n < 2 or df["s"].nunique() < 2 or df["r"].nunique() < 2:
         return {"ic": None, "n": n, "low_sample": n < LOW_SAMPLE, "interpretation": "insufficient data"}
-    # Spearman = Pearson on average ranks (avoids a scipy dependency)
+    # Pearson on the ranks is the same thing, saves needing scipy
     ic = df["s"].rank().corr(df["r"].rank())
     ic = None if pd.isna(ic) else round(float(ic), 4)
     return {"ic": ic, "n": n, "low_sample": n < LOW_SAMPLE, "interpretation": interpret_ic(ic)}
@@ -111,10 +98,9 @@ def interpret_ic(ic) -> str:
 
 
 def cross_sectional_ic(by_date: dict) -> dict:
-    """
-    Average of per-date cross-sectional rank ICs. `by_date` maps date -> list of
-    (signed_score, ret) pairs. Only dates with >= 5 names count. Returns the mean
-    IC, the number of qualifying dates, and the average breadth.
+    """Average IC across dates. by_date is {date: [(score, return)]}.
+
+    Only counts dates with at least 5 tickers.
     """
     per_date, breadth = [], []
     for _, pairs in by_date.items():

@@ -1,17 +1,8 @@
-"""
-Walk-forward backtester for PG Stock Analysis.
+"""Backtester. Runs the signal engine one day at a time, long only.
 
-Replays analyze_ticker() on an expanding window, one trading day at a time, and
-simulates a long-only swing strategy:
-
-  • Decisions are made on the close of day t using ONLY data through day t.
-  • Orders execute at the OPEN of day t+1 (no look-ahead).
-  • A position carries the ATR-based suggested stop from its entry day; if a
-    later day's low pierces the stop, the trade exits at the stop (or the open
-    if the bar gapped through it).
-
-Results are HYPOTHETICAL. Slippage/commissions are excluded unless the caller
-supplies a per-side basis-point cost. Nothing here is persisted or ranked.
+Signals use data up to day t and orders fill at the open of day t+1. If the low
+hits the stop it sells at the stop, or at the open if it gapped past it.
+Costs are 0 unless cost_bps is set.
 """
 from __future__ import annotations
 
@@ -33,9 +24,9 @@ def _parse_date(s, default):
 
 def run_backtest(symbol: str, hist: pd.DataFrame, profile: dict,
                  start=None, end=None, cost_bps: float = 0.0) -> dict:
-    """
-    Returns a dict with equity curves, the trade list, and summary statistics.
-    `hist` should already include warm-up history before `start`.
+    """Returns the equity curves, trades and stats.
+
+    hist needs extra bars before start so the indicators can warm up.
     """
     if hist is None or len(hist) < 60:
         return {"error": "Not enough history to backtest."}
@@ -60,11 +51,11 @@ def run_backtest(symbol: str, hist: pd.DataFrame, profile: dict,
     first_idx = next(i for i in range(n) if in_window[i])
     cost = max(0.0, cost_bps) / 10_000.0
 
-    # Route every per-day signal through the shared point-in-time primitive.
+    # Signal for each day, no lookahead
     records = replay_signals(symbol, hist, profile, since=d0)
     by_idx = {r["bar_index"]: r for r in records}
 
-    # ── Simulate ──────────────────────────────────────────────────────────────
+    # Simulate
     trades = []
     entry = None
     i = first_idx
@@ -84,7 +75,7 @@ def run_backtest(symbol: str, hist: pd.DataFrame, profile: dict,
                          "price": opens[i + 1], "stop": stop_price}
             i += 1
         else:
-            # Only start checking the stop the day AFTER entry execution.
+            # Stop starts the day after buying
             if i > entry["idx"] and entry["stop"] is not None and lows[i] <= entry["stop"]:
                 xp = entry["stop"] if opens[i] > entry["stop"] else opens[i]
                 trades.append(_mk_trade(entry, i, str(_d(i)), xp, "stop"))
@@ -97,12 +88,12 @@ def run_backtest(symbol: str, hist: pd.DataFrame, profile: dict,
             else:
                 i += 1
 
-    # Close any open position at the final in-window close.
+    # Sell whatever is left on the last day
     if entry is not None:
         last = n - 1
         trades.append(_mk_trade(entry, last, str(_d(last)), closes[last], "end-of-test"))
 
-    # ── Equity curves ─────────────────────────────────────────────────────────
+    # Equity curves
     entry_by_idx = {t["entry_idx"]: t for t in trades}
     exit_by_idx = {t["exit_idx"]: t for t in trades}
     strat = 1.0
@@ -114,10 +105,10 @@ def run_backtest(symbol: str, hist: pd.DataFrame, profile: dict,
             continue
         if held is None and i in entry_by_idx:
             held = entry_by_idx[i]
-            strat *= (closes[i] / held["entry_price"]) * (1 - cost)   # open→close, entry cost
+            strat *= (closes[i] / held["entry_price"]) * (1 - cost)   # open to close, minus entry cost
         elif held is not None:
             if i == held["exit_idx"]:
-                strat *= (held["exit_price"] / closes[i - 1]) * (1 - cost)  # close→exit, exit cost
+                strat *= (held["exit_price"] / closes[i - 1]) * (1 - cost)  # close to exit, minus exit cost
                 held = None
             else:
                 strat *= closes[i] / closes[i - 1]
@@ -161,7 +152,7 @@ def _compute_stats(trades, curve, in_window, first_idx, n):
     gross_loss = abs(sum(t["return_pct"] for t in losses))
     profit_factor = (gross_win / gross_loss) if gross_loss > 0 else (None if gross_win == 0 else float("inf"))
 
-    # Max drawdown of the strategy equity curve
+    # Max drawdown
     peak = 0.0
     max_dd = 0.0
     for pt in curve:

@@ -1,6 +1,4 @@
-// ════════════════════════════════════════════════════════════════
-// STATE
-// ════════════════════════════════════════════════════════════════
+// State
 const S = {
   watchlist: [],
   profiles: [],
@@ -8,7 +6,7 @@ const S = {
   portfolio: [],
   trades: [],
   quotes: {},
-  tickerDetails: {},   // extended: earnings, 52W, short interest, pre/post market
+  tickerDetails: {},   // earnings, 52W range, short interest, pre/post market
   suggestions: [],
   preferences: { interval: '300', density: 'compact' },
   countdownVal: 0,
@@ -27,9 +25,7 @@ const S = {
   scoreboard: { data: null, horizon: 20, benchmark: 'spy' },
 };
 
-// ════════════════════════════════════════════════════════════════
-// XSS ESCAPE HELPER (BUG-008, BUG-009)
-// ════════════════════════════════════════════════════════════════
+// Escapes HTML
 function esc(str) {
   if (str == null) return '';
   return String(str)
@@ -40,10 +36,7 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-// ════════════════════════════════════════════════════════════════
-// INLINE SVG ICON SET (Phase 1 — single 1.6px stroke, currentColor)
-// Replaces emoji used as UI iconography.
-// ════════════════════════════════════════════════════════════════
+// Icons
 const _ICON_PATHS = {
   chart:    '<path d="M3 3v18h18"/><path d="M7 14l3-4 3 3 4-6"/>',
   bell:     '<path d="M6 9a6 6 0 0112 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20a2 2 0 004 0"/>',
@@ -64,9 +57,7 @@ function svgIcon(name, size = 15) {
   return `<svg class="ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
 }
 
-// ════════════════════════════════════════════════════════════════
-// API CLIENT (BUG-010 — check response.ok before parsing JSON)
-// ════════════════════════════════════════════════════════════════
+// API calls
 async function _apiFetch(url, opts = {}) {
   const r = await fetch(url, opts);
   if (!r.ok) {
@@ -83,8 +74,7 @@ const api = {
   del:  (url)        => _apiFetch(url, { method: 'DELETE' }),
 };
 
-// Styled in-app confirm — replaces native confirm() (BUG-017). Returns a
-// Promise<boolean>. Injects its own DOM so no markup changes are required.
+// Confirm popup, resolves to true or false
 function confirmDialog(message, { title = 'Please confirm', confirmText = 'Confirm', danger = true } = {}) {
   return new Promise(resolve => {
     document.getElementById('confirm-overlay')?.remove();
@@ -111,14 +101,12 @@ function confirmDialog(message, { title = 'Please confirm', confirmText = 'Confi
   });
 }
 
-// ════════════════════════════════════════════════════════════════
-// INIT
-// ════════════════════════════════════════════════════════════════
+// Startup
 window.addEventListener('DOMContentLoaded', async () => {
   applyTheme(S.theme);
   document.getElementById('ticker-input').addEventListener('keydown', e => { if (e.key === 'Enter') addTicker(); });
 
-  // Load persistent state from backend
+  // Load saved data
   await Promise.all([
     loadWatchlist(),
     loadProfiles(),
@@ -128,7 +116,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     loadAiStatus(),
   ]);
 
-  // Migrate old localStorage state if DB is empty
+  // Move old localStorage data over if the database is empty
   await migrateLocalStorage();
 
   applyAiVisibility();
@@ -139,7 +127,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     showOnboarding();
   }
 
-  // BUG-034: only mark as granted if already granted; 'default' means not yet asked
+  // 'default' means we haven't asked yet
   if ('Notification' in window && Notification.permission === 'granted') {
     S.notifGranted = true;
     document.getElementById('notif-btn').classList.add('active');
@@ -151,14 +139,14 @@ window.addEventListener('DOMContentLoaded', async () => {
   startAlertPolling();
 });
 
-// ── PWA service worker ──
+// Service worker
 function registerServiceWorker() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }
 }
 
-// ── Keyboard shortcuts (1–8 tabs, r refresh, a add, t theme, ? help) ──
+// Keyboard shortcuts (1-8 tabs, r refresh, a add, t theme, ? help)
 const _TAB_ORDER = ['dashboard','signals','heatmap','correlation','portfolio','journal','backtest','scoreboard','optsig'];
 function initKeyboardShortcuts() {
   document.addEventListener('keydown', (e) => {
@@ -198,7 +186,7 @@ function openShortcutsHelp() {
   m.classList.add('open');
 }
 
-// ── Alert events bell (server-side alert engine) ──
+// Alert bell
 let _alertPollTimer = null;
 function startAlertPolling() {
   pollAlertEvents();
@@ -222,7 +210,7 @@ async function markAlertsSeen() {
   try { await api.post('/api/alerts/events/seen', {}); document.getElementById('alert-badge')?.remove(); } catch (e) {}
 }
 
-// ── Downloads via fetch→Blob (replaces window.location.href) ──
+// Downloads
 async function downloadFile(url, filename) {
   try {
     const r = await fetch(url);
@@ -277,14 +265,11 @@ async function migrateLocalStorage() {
       showToast('Migrated your existing watchlist to the database.', 'success');
     }
   } catch (e) {
-    // BUG-030: log migration failures so they're diagnosable
     console.warn('migrateLocalStorage failed:', e);
   }
 }
 
-// ════════════════════════════════════════════════════════════════
-// SCREENS
-// ════════════════════════════════════════════════════════════════
+// Screens
 function showOnboarding() {
   document.getElementById('onboarding').classList.add('active');
   document.getElementById('dashboard').classList.remove('active');
@@ -303,9 +288,7 @@ function showDashboard() {
   startStatusRail();
 }
 
-// ════════════════════════════════════════════════════════════════
-// ONBOARDING FLOW
-// ════════════════════════════════════════════════════════════════
+// Onboarding
 let currentStep = 1;
 
 function goStep(n) {
@@ -321,9 +304,8 @@ function goStep(n) {
   if (n === 3) _updateWeightSum(k => `w-${k}`, 'ob-weight-sum', 'step3-next');
 }
 
-// ── Weight slider rebalancing (BUG-005) ─────────────────────────────────────
-// Keeps all 4 sliders summed to exactly 100% by redistributing the remainder
-// proportionally among the unchanged sliders whenever one is moved.
+// Keeps the 4 weight sliders adding up to 100%.
+// Moving one splits the rest between the others.
 function _rebalanceSliders(keys, changedKey, newVal, sliderIdFn, labelIdFn) {
   const others = keys.filter(k => k !== changedKey);
   const cv = Math.max(0, Math.min(100, parseInt(newVal) || 0));
@@ -349,10 +331,8 @@ function _rebalanceSliders(keys, changedKey, newVal, sliderIdFn, labelIdFn) {
   if (lb) lb.textContent = cv + '%';
 }
 
-// Onboarding sliders (IDs: w-ma / w-ma-val)
-// Live weight-sum readout + safety gate. Sliders auto-rebalance to 100, but
-// this guards against any drift and satisfies the "weights must add to 100%"
-// contract on both the onboarding step and the profile editor.
+// Onboarding sliders
+// Shows the total and blocks saving if it isn't 100
 function _updateWeightSum(sliderIdFn, sumElId, btnId) {
   const sum = ['ma', 'vol', 'rsi', 'mom']
     .reduce((a, k) => a + (parseInt(document.getElementById(sliderIdFn(k))?.value) || 0), 0);
@@ -376,7 +356,7 @@ function rebalanceObWeight(key, val) {
   _updateWeightSum(k => `w-${k}`, 'ob-weight-sum', 'step3-next');
 }
 
-// Profile-editor sliders (IDs: pe-w-ma / pe-w-ma-v)
+// Profile editor sliders
 function rebalancePeWeight(key, val) {
   _rebalanceSliders(
     ['ma', 'vol', 'rsi', 'mom'], key, val,
@@ -386,12 +366,12 @@ function rebalancePeWeight(key, val) {
   _updateWeightSum(k => `pe-w-${k}`, 'pe-weight-sum', 'pe-save-btn');
 }
 
-// Legacy single-slider display update (kept for any remaining callers)
+// Old version, still used in a few places
 function updateWeight(key, val) {
   document.getElementById(`w-${key}-val`).textContent = val + '%';
 }
 
-// Step 1 — tickers
+// Step 1: tickers
 let addingTicker = false;
 async function addTicker() {
   const input = document.getElementById('ticker-input');
@@ -417,7 +397,7 @@ async function addTicker() {
 }
 
 async function quickAdd(sym) {
-  // BUG-015: disable all quick-add buttons during validation so clicks don't queue
+  // Disable the buttons while it checks the ticker
   const qaButtons = document.querySelectorAll('.qa-btn');
   qaButtons.forEach(b => { b.disabled = true; });
   document.getElementById('ticker-input').value = sym;
@@ -467,7 +447,7 @@ async function removeTicker(sym) {
   document.getElementById('step1-next').disabled = S.watchlist.length === 0;
 }
 
-// Step 2 — alerts
+// Step 2: alerts
 function renderAlertInputs() {
   const container = document.getElementById('alert-inputs');
   container.innerHTML = S.watchlist.map(t => `
@@ -497,7 +477,7 @@ async function collectAlerts() {
   }
 }
 
-// Step 3 — analysis profile
+// Step 3: analysis profile
 function selectDensity(d) {
   document.querySelectorAll('[name="density"]').forEach(r => { r.checked = r.value === d; });
 }
@@ -505,7 +485,6 @@ function selectDensity(d) {
 async function launchDashboard() {
   await collectAlerts();
 
-  // Save analysis profile (step 3)
   const profileName = document.getElementById('ob-profile-name')?.value || 'My Profile';
   const risk = document.querySelector('[name="ob-risk"]:checked')?.value || 'Moderate';
   const horizon = document.querySelector('[name="ob-horizon"]:checked')?.value || 'Swing';
@@ -514,7 +493,7 @@ async function launchDashboard() {
   const rsiW = parseInt(document.getElementById('w-rsi')?.value || 25) / 100;
   const momW = parseInt(document.getElementById('w-mom')?.value || 25) / 100;
 
-  // BUG-004: always save the onboarding profile (even when re-onboarding after reset)
+  // Always save the profile, even after a reset
   try {
     await api.post('/api/profiles', {
       name: profileName, risk_tolerance: risk, horizon,
@@ -526,9 +505,9 @@ async function launchDashboard() {
       momentum_days: parseInt(document.getElementById('ob-mom-days')?.value || 10),
       is_active: true,
     });
-    await loadProfiles();  // sync S.profiles + S.activeProfile from server
+    await loadProfiles();  // get the new profile from the server
   } catch (e) {
-    // RSI validation error or server error — surface it and abort launch
+    // Stay on this step if it didn't save
     showToast(e.message || 'Failed to save profile.', 'error');
     return;
   }
@@ -543,18 +522,16 @@ async function launchDashboard() {
   showDashboard();
 }
 
-// ════════════════════════════════════════════════════════════════
-// MARKET SUMMARY CARD
-// ════════════════════════════════════════════════════════════════
+// Market summary
 let marketSummaryCache = null;
 let marketSummaryFetchedAt = 0;
-const SUMMARY_TTL_MS = 5 * 60 * 1000; // re-fetch at most every 5 min
+const SUMMARY_TTL_MS = 5 * 60 * 1000; // 5 min
 
 async function fetchMarketSummary() {
   const wrap = document.getElementById('market-summary-wrap');
   if (!wrap) return;
 
-  // Show skeleton while loading (only on first load)
+  // Only show the skeleton the first time
   if (!marketSummaryCache) {
     wrap.innerHTML = `<div class="market-summary-loading"><div class="loading-spinner" style="width:14px;height:14px;border-width:1px"></div>Fetching market indices...</div>`;
   }
@@ -571,7 +548,7 @@ async function fetchMarketSummary() {
     marketSummaryFetchedAt = now;
     renderMarketSummary(data);
   } catch (e) {
-    wrap.innerHTML = ''; // fail silently — dashboard still loads
+    wrap.innerHTML = ''; // hide it, the dashboard still works
   }
 }
 
@@ -615,7 +592,7 @@ function renderMarketSummary(data) {
   if (S.aiEnabled) loadMorningBriefing(false);
 }
 
-// Morning briefing — swaps the template summary for a Claude-written note
+// Morning briefing, replaces the template summary
 async function loadMorningBriefing(force) {
   const label = document.getElementById('ms-label');
   const para = document.getElementById('ms-paragraph');
@@ -624,16 +601,14 @@ async function loadMorningBriefing(force) {
   if (force) para.innerHTML = `<span class="ai-loading"><span class="loading-spinner" style="width:12px;height:12px;border-width:1px"></span> Asking Claude…</span>`;
   try {
     const r = await api.get(`/api/ai/briefing${force ? '?force=1' : ''}`);
-    if (!r.enabled || !r.summary) return;          // keep the template text
+    if (!r.enabled || !r.summary) return;          // keep the template
     if (label) label.textContent = 'MORNING BRIEFING';
     para.innerHTML = `<p>${aiText(r.summary)}</p>`;
     if (attrib) attrib.innerHTML = aiAttribution('loadMorningBriefing(true)');
   } catch (e) { /* keep template silently */ }
 }
 
-// ════════════════════════════════════════════════════════════════
-// DASHBOARD — QUOTES
-// ════════════════════════════════════════════════════════════════
+// Quotes
 async function fetchAllQuotes() {
   if (S.watchlist.length === 0) { renderDashboard(); return; }
   try {
@@ -652,13 +627,12 @@ async function fetchAllQuotes() {
     if (document.getElementById('tab-portfolio').classList.contains('active')) {
       renderPortfolio();
     }
-    // Fire extended details async — re-renders cards when done
+    // Get the extra details after, then redraw
     fetchTickerDetails();
   } catch (e) { showToast('Failed to fetch quotes. Is Flask running?', 'error'); }
 }
 
-// The single orchestrated motion: changed prices flash a 400ms background pulse
-// in their direction colour. Honors prefers-reduced-motion.
+// Flash prices green or red when they change
 function pulseChangedPrices(prev) {
   if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   Object.keys(S.quotes || {}).forEach(sym => {
@@ -667,7 +641,7 @@ function pulseChangedPrices(prev) {
     const cls = q.price > prev[sym] ? 'pulse-up' : 'pulse-down';
     document.querySelectorAll(`[data-pulse="${sym}"]`).forEach(el => {
       el.classList.remove('pulse-up', 'pulse-down');
-      void el.offsetWidth;                 // restart the animation
+      void el.offsetWidth;                 // restarts the animation
       el.classList.add(cls);
       setTimeout(() => el.classList.remove(cls), 450);
     });
@@ -685,9 +659,8 @@ async function fetchTickerDetails() {
   } catch (e) {}
 }
 
-// ── Market helpers (BUG-028: always use US/Eastern, regardless of browser locale) ──
+// Market hours, always in Eastern time
 function _etTime() {
-  // Parse current time in US Eastern so market-hours checks are correct worldwide
   const etStr = new Date().toLocaleString('en-US', { timeZone: 'America/New_York' });
   const et = new Date(etStr);
   return { day: et.getDay(), h: et.getHours() + et.getMinutes() / 60 };
@@ -721,7 +694,7 @@ function setTagFilter(tag) {
   renderDashboard();
 }
 
-// Stale-data banner + tag filter + 14-day earnings strip above the cards
+// Stale banner, tags and upcoming earnings above the cards
 function buildDashPrefix() {
   let html = '';
   const anyStale = Object.values(S.quotes || {}).some(q => q && q.stale);
@@ -761,7 +734,7 @@ function renderCompact(el) {
     const dir = q.pct_change >= 0 ? 'up' : 'down';
     const alertOn = S.triggeredAlerts.has(t.symbol);
 
-    // ── Extended-hours price ──────────────────────────────────────
+    // Pre/post market price
     let extPriceHtml = '';
     if (!mktOpen && showPre && ext.pre_price) {
       const pc = ext.pre_pct;
@@ -771,7 +744,7 @@ function renderCompact(el) {
       extPriceHtml = `<div class="ext-price">After-Hours: <strong>$${ext.post_price.toFixed(2)}</strong> <span class="${pc >= 0 ? 'up' : 'down'}">${pc >= 0 ? '+' : ''}${pc?.toFixed(2)}%</span></div>`;
     }
 
-    // ── 52W range bar ─────────────────────────────────────────────
+    // 52-week range
     let w52Html = '';
     if (ext.high_52w && ext.low_52w && ext.high_52w > ext.low_52w) {
       const pct52 = Math.max(0, Math.min(100,
@@ -788,7 +761,7 @@ function renderCompact(el) {
         </div>`;
     }
 
-    // ── Earnings badge ────────────────────────────────────────────
+    // Earnings
     let earnBadge = '';
     if (ext.days_to_earn != null && ext.days_to_earn >= 0 && ext.days_to_earn <= 30) {
       const d = ext.days_to_earn;
@@ -848,7 +821,7 @@ function renderExpanded(el) {
     if (!q || q.error) return `<tr><td class="td-accent"></td><td><div class="td-sym">${esc(t.symbol)}</div></td><td colspan="8" style="color:var(--red)">${esc((q?.error || 'Loading...').slice(0, 50))}</td><td><button onclick="removeTicker('${esc(t.symbol)}')" style="background:none;border:none;color:var(--red);cursor:pointer;font-family:var(--font)">✕</button></td></tr>`;
     const dir = q.pct_change >= 0 ? 'up' : 'down';
 
-    // Short interest badge
+    // Short interest
     let siBadge = '';
     if (ext.short_interest != null) {
       const siPct = (ext.short_interest * 100).toFixed(1);
@@ -861,7 +834,7 @@ function renderExpanded(el) {
       }
     }
 
-    // Earnings badge (compact for table)
+    // Earnings (table)
     let earnCell = '—';
     if (ext.days_to_earn != null && ext.days_to_earn >= 0 && ext.days_to_earn <= 30) {
       const d = ext.days_to_earn;
@@ -902,9 +875,7 @@ function renderExpanded(el) {
   el.innerHTML = `<table class="expanded-table"><thead><tr><th></th><th>TICKER</th><th>PRICE</th><th>CHG</th><th>% CHG</th><th>VOLUME</th><th>RVOL</th><th>RSI</th><th>MA20</th><th>MA50</th><th>EARN</th><th>SIGNALS</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-// ════════════════════════════════════════════════════════════════
-// TABS
-// ════════════════════════════════════════════════════════════════
+// Tabs
 function switchTab(name, btn) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
@@ -923,16 +894,14 @@ function switchTab(name, btn) {
   if (name === 'optsig')      renderOptSigTab();
 }
 
-// ════════════════════════════════════════════════════════════════
-// SIGNALS TAB
-// ════════════════════════════════════════════════════════════════
+// Signals tab
 async function fetchSuggestions() {
   const el = document.getElementById('signals-content');
   el.innerHTML = `<div class="loading-screen"><div class="loading-spinner"></div><div>Running analysis...</div></div>`;
   try {
     S.suggestions = await api.get('/api/suggestions');
     renderSignalsContent();
-    // Also re-render dashboard cards to show updated badges
+    // Update the badges on the dashboard too
     renderDashboard();
   } catch (e) { el.innerHTML = `<div class="no-profile-msg">Failed to load signals.</div>`; }
 }
@@ -1011,7 +980,7 @@ function renderSignalsContent() {
 function exportSuggestionsCSV() { downloadFile('/api/suggestions/export/csv', 'suggestions.csv'); }
 function exportPortfolioCSV() { downloadFile('/api/portfolio/export/csv', 'portfolio.csv'); }
 
-// ── Compare mode (normalized %-change overlay, up to 4 tickers) ──
+// Compare up to 4 tickers
 let _compareRange = '1Y';
 function openCompare() {
   if (!S.watchlist.length) { showToast('Add tickers first.', 'error'); return; }
@@ -1059,7 +1028,7 @@ async function runCompare() {
   } catch (e) { document.getElementById('compare-chart').innerHTML = '<p class="muted">Could not load comparison.</p>'; }
 }
 
-// ── CSV / bulk import (watchlist + portfolio) ──
+// CSV import
 let _csvImportType = 'watchlist';
 function openCsvImport(type) {
   _csvImportType = type;
@@ -1097,9 +1066,7 @@ function printSuggestions() {
   window.print();
 }
 
-// ════════════════════════════════════════════════════════════════
-// SIGNAL EXPLAINABILITY MODAL (Phase 2f)
-// ════════════════════════════════════════════════════════════════
+// Signal breakdown
 const FAMILY_LABEL = { trend: 'Trend', momentum: 'Momentum', volume_flow: 'Volume flow', oscillator: 'Oscillator' };
 
 function openSignalDetail(symbol) {
@@ -1112,7 +1079,7 @@ function openSignalDetail(symbol) {
   const reg = s.regime || {};
   const regClass = reg.volatile ? 'regime-volatile' : '';
 
-  // Per-family contribution bars (weight × score → contribution)
+  // Bar for each family
   const fams = s.families || {};
   const maxContrib = Math.max(0.01, ...Object.values(fams).map(f => Math.abs(f.contribution || 0)));
   const famRows = Object.entries(fams).map(([k, f]) => {
@@ -1130,7 +1097,7 @@ function openSignalDetail(symbol) {
       </div>`;
   }).join('') || '<p class="muted">No family data.</p>';
 
-  // Confirmation outcomes
+  // Confirmation rules
   const c = s.confirmations || {};
   const confItems = [];
   confItems.push(`<li>${c.families_agreeing ?? 0} of ${c.required ?? 2} signal families agree${c.agreeing_families?.length ? ` (${c.agreeing_families.join(', ')})` : ''}.</li>`);
@@ -1138,7 +1105,7 @@ function openSignalDetail(symbol) {
   if (c.capped_to_hold && !c.regime_gate_applied) confItems.push('<li>Not enough independent confirmation — capped to HOLD.</li>');
   (c.notes || []).forEach(n => confItems.push(`<li>${esc(n)}</li>`));
 
-  // Suggested stop math
+  // Stop
   const stop = s.suggested_stop;
   const sizing = s.position_sizing;
   const stopHtml = stop ? `
@@ -1205,11 +1172,9 @@ async function loadSignalExplanation(symbol, force) {
   }
 }
 
-// ════════════════════════════════════════════════════════════════
-// BACKTEST TAB (Phase 2e)
-// ════════════════════════════════════════════════════════════════
+// Backtest tab
 function renderBacktestTab() {
-  // Populate the profile picker: research presets + saved profiles
+  // Presets and saved profiles
   const sel = document.getElementById('bt-profile');
   if (sel && !sel.dataset.ready) {
     const presetOpts = (S.researchPresets || []).map(p =>
@@ -1219,14 +1184,14 @@ function renderBacktestTab() {
     sel.innerHTML = `<option value="">Active profile</option>${profOpts}${presetOpts}`;
     sel.dataset.ready = '1';
   }
-  // Default dates: last 2 years
+  // Last 2 years
   const end = document.getElementById('bt-end'), start = document.getElementById('bt-start');
   if (end && !end.value) end.value = new Date().toISOString().slice(0, 10);
   if (start && !start.value) {
     const d = new Date(); d.setFullYear(d.getFullYear() - 2);
     start.value = d.toISOString().slice(0, 10);
   }
-  // Prefill symbol from first watchlist item
+  // Start with the first ticker in the watchlist
   const symEl = document.getElementById('bt-symbol');
   if (symEl && !symEl.value && S.watchlist.length) symEl.value = S.watchlist[0].symbol;
 }
@@ -1236,25 +1201,23 @@ async function loadResearchPresets() {
   catch (e) { S.researchPresets = []; }
 }
 
-// ════════════════════════════════════════════════════════════════
-// CLAUDE FABLE 5 AI LAYER (Phase 3)
-// ════════════════════════════════════════════════════════════════
+// AI summaries
 async function loadAiStatus() {
   try { const r = await api.get('/api/ai/status'); S.aiEnabled = !!r.enabled; }
   catch (e) { S.aiEnabled = false; }
 }
 
-// "Generated by Claude" footer with a regenerate button
+// Footer with the regenerate button
 function aiAttribution(onRegen) {
   return `<div class="ai-attrib"><span class="ai-tag">✦ Generated by Claude</span>
     <button class="ai-regen" onclick="${onRegen}">↻ Regenerate</button></div>`;
 }
-// Render multiline AI text safely (escape, keep paragraph breaks)
+// Escapes the text and keeps paragraphs
 function aiText(t) {
   return esc(t || '').replace(/\n{2,}/g, '</p><p>').replace(/\n/g, '<br>');
 }
 
-// Show/hide AI-only affordances based on whether the key is configured
+// Hide the AI buttons if there's no key
 function applyAiVisibility() {
   const bar = document.getElementById('ai-query-bar');
   if (bar) bar.style.display = S.aiEnabled ? '' : 'none';
@@ -1369,7 +1332,7 @@ function renderBacktestResult(bt) {
     <div class="sd-disclaimer">${esc(bt.disclaimer || '')}</div>
   `;
 
-  // Equity curve: strategy vs buy-and-hold (indexed to 100)
+  // Strategy vs buy and hold, both start at 100
   const curve = bt.equity_curve || [];
   const dates = curve.map(p => p.date);
   const strat = curve.map(p => +(p.strategy * 100).toFixed(2));
@@ -1409,9 +1372,7 @@ async function runBacktestPostmortem(force) {
   }
 }
 
-// ════════════════════════════════════════════════════════════════
-// SIGNAL SCOREBOARD + TIME MACHINE (Phase 6)
-// ════════════════════════════════════════════════════════════════
+// Scoreboard and time machine
 const _IC_LEGEND = 'Rank IC > 0.05 = meaningful predictive power · ≈ 0 = noise · < −0.05 = contrarian';
 const _H_LABEL = { 1: '1d', 5: '1w', 10: '2w', 20: '1m' };
 
@@ -1477,7 +1438,7 @@ function renderScoreboardFull(el, data) {
   const horizonBtns = [1, 5, 10, 20].map(h =>
     `<button class="btn-sm ${h === H ? 'active' : ''}" onclick="setScoreboardHorizon(${h})">${_H_LABEL[h]}</button>`).join('');
 
-  // Per-ticker rows
+  // Rows
   const rows = (data.per_ticker || []).map(p => {
     if (p.no_data) return `<tr class="sb-lowsample"><td>${esc(p.symbol)}</td><td colspan="6" class="muted">no snapshots</td></tr>`;
     const ic = p.rank_ic || {};
@@ -1497,7 +1458,7 @@ function renderScoreboardFull(el, data) {
       </tr>`;
   }).join('');
 
-  // Aggregate panels
+  // Totals
   const typeRows = ['BUY', 'SELL', 'HOLD'].map(t => {
     const r = (data.by_type || {})[t];
     return `<tr><td>${t}</td><td class="${r && r.avg_ret >= 0 ? 'up' : 'down'}">${r ? _fmtPct(r.avg_ret) : '—'}</td><td class="muted">n=${r ? r.n : 0}</td></tr>`;
@@ -1549,7 +1510,7 @@ function renderScoreboardFull(el, data) {
     <div class="sd-disclaimer">${esc(data.disclaimer || '')} ${esc(data.survivorship_note || '')}</div>`;
 }
 
-// Compact signal-vs-price sparkline (price line + BUY/SELL markers)
+// Small chart with BUY/SELL markers
 function sparklineSvg(points) {
   if (!points || points.length < 2) return '<span class="muted">—</span>';
   const w = 120, h = 28, pad = 2;
@@ -1581,7 +1542,7 @@ async function runScoreboardPostmortem(force) {
   } catch (e) { slot.innerHTML = `<p class="muted">Could not reach the AI service.</p>`; }
 }
 
-// ── Detail drawer (timeline + Time Machine) ──
+// Details panel
 let _tmSymbol = null, _tmTimeline = [];
 async function openTickerDrawer(symbol) {
   _tmSymbol = symbol;
@@ -1598,7 +1559,7 @@ async function openTickerDrawer(symbol) {
 
 function renderTickerDrawer(symbol, timeline) {
   const body = document.getElementById('sb-drawer-body');
-  // As-of presets gated by available history
+  // Only dates with enough history
   const dates = timeline.map(t => t.snapshot_date);
   const earliest = dates[0];
   const presets = [['1w', 7], ['1m', 30], ['3m', 90], ['6m', 180], ['1y', 365]];
@@ -1638,7 +1599,7 @@ function renderTickerDrawer(symbol, timeline) {
       <tbody>${rows || '<tr><td colspan="5" class="muted">No snapshots — backfill first.</td></tr>'}</tbody>
     </table></div>`;
 
-  // Auto-load the most recent ~1-month-ago reconstruction
+  // Start about a month back
   if (timeline.length) {
     const d = new Date(today); d.setDate(d.getDate() - 30);
     let iso = d.toISOString().slice(0, 10);
@@ -1668,7 +1629,7 @@ function renderTimeMachine(symbol, tm) {
   }
   const sig = a.signal, sigCls = sig === 'BUY' ? 'sug-buy' : sig === 'SELL' ? 'sug-sell' : 'sug-hold';
   const reg = a.regime || {};
-  // Indicator rows from the signals[] panel
+  // Indicators
   const indicators = (a.signals || []).map(s =>
     `<div class="tm-ind"><span class="tm-ind-name">${esc(s.name)}</span><span class="reason-icon ${s.direction === 'bull' ? 'reason-bull' : s.direction === 'bear' ? 'reason-bear' : 'reason-neutral'}"></span><span class="tm-ind-reason">${esc(s.reason)}</span></div>`).join('');
   const unavail = (avail.unavailable || []).map(u => `<li>${esc(u.signal)} — ${esc(u.reason)}</li>`).join('');
@@ -1732,9 +1693,7 @@ async function runTimeMachineExplain(symbol, asOf, force) {
   } catch (e) { slot.innerHTML = `<p class="muted">Could not reach the AI service.</p>`; }
 }
 
-// ════════════════════════════════════════════════════════════════
-// PORTFOLIO TAB
-// ════════════════════════════════════════════════════════════════
+// Portfolio tab
 async function renderPortfolio() {
   const summaryEl = document.getElementById('portfolio-summary');
   const contentEl = document.getElementById('portfolio-content');
@@ -1745,7 +1704,7 @@ async function renderPortfolio() {
     return;
   }
 
-  // Request summary with current quotes
+  // Send the current quotes for the totals
   let summary = null;
   try {
     summary = await api.post('/api/portfolio/summary', { quotes: S.quotes });
@@ -1861,12 +1820,10 @@ async function deletePosition(id) {
   showToast('Position removed.', 'success');
 }
 
-// ════════════════════════════════════════════════════════════════
-// JOURNAL TAB
-// ════════════════════════════════════════════════════════════════
+// Journal tab
 function renderJournal() {
   const el = document.getElementById('journal-content');
-  // Reveal the AI review button only when the key is configured and trades exist
+  // Only show AI review if there's a key and some trades
   const aiBtn = document.getElementById('journal-ai-btn');
   if (aiBtn) aiBtn.style.display = (S.aiEnabled && S.trades.length) ? '' : 'none';
   if (S.trades.length === 0) {
@@ -1966,7 +1923,7 @@ function drawPnLChart(trades) {
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(pad.left, zeroY); ctx.lineTo(W - pad.right, zeroY); ctx.stroke();
 
-  // Y axis labels
+  // Y labels
   ctx.fillStyle = '#5a5a6e';
   ctx.font = '9px JetBrains Mono, monospace';
   ctx.textAlign = 'right';
@@ -1997,7 +1954,7 @@ function drawPnLChart(trades) {
 
 let _filterJournalTimer = null;
 function filterJournal() {
-  // BUG-017: debounce so keystroke-by-keystroke typing doesn't fire a query per character
+  // Wait until typing stops before searching
   clearTimeout(_filterJournalTimer);
   _filterJournalTimer = setTimeout(() => {
     const sym    = document.getElementById('journal-sym-filter').value.toUpperCase();
@@ -2028,7 +1985,7 @@ function openLogTrade() {
   openModal('trade-modal');
 }
 
-// When logging a Sell/Cover, auto-prefill realized P&L via FIFO (editable).
+// Fill in P&L when logging a sell
 let _fifoAttached = false;
 function attachFifoPrefill() {
   if (_fifoAttached) return;
@@ -2042,7 +1999,7 @@ async function maybeFifoPrefill() {
   const action = document.querySelector('[name="trade-action"]:checked')?.value;
   const pnlEl = document.getElementById('trade-pnl');
   if (!['Sell', 'Cover'].includes(action)) return;
-  // Don't clobber a value the user typed themselves
+  // Don't overwrite what the user typed
   if (pnlEl.value && pnlEl.dataset.auto !== '1') return;
   const symbol = document.getElementById('trade-symbol').value.trim().toUpperCase();
   const shares = parseFloat(document.getElementById('trade-shares').value);
@@ -2099,9 +2056,7 @@ async function deleteTrade(id) {
 
 function exportTradesCSV() { downloadFile('/api/trades/export/csv', 'trades.csv'); }
 
-// ════════════════════════════════════════════════════════════════
-// TICKER DETAIL (tier + notes)
-// ════════════════════════════════════════════════════════════════
+// Ticker tier and notes
 function openTickerDetail(sym) {
   const item = S.watchlist.find(t => t.symbol === sym);
   if (!item) return;
@@ -2126,9 +2081,7 @@ async function saveTierNotes() {
   showToast('Details saved.', 'success');
 }
 
-// ════════════════════════════════════════════════════════════════
-// DASHBOARD — INLINE ADD
-// ════════════════════════════════════════════════════════════════
+// Add ticker on the dashboard
 async function dashAddTicker() {
   const input = document.getElementById('dash-ticker-input');
   const sym = input.value.trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
@@ -2149,9 +2102,7 @@ async function dashAddTicker() {
   } catch (e) { showToast('Server error.', 'error'); }
 }
 
-// ════════════════════════════════════════════════════════════════
-// SETTINGS
-// ════════════════════════════════════════════════════════════════
+// Settings
 function openSettings(tab = 'general') {
   openModal('settings-modal');
   switchSettingsTab(tab, document.getElementById(`stab-btn-${tab}`));
@@ -2268,7 +2219,7 @@ function renderSettingsAlerts() {
 async function saveAlertSettings(sym) {
   const price = parseFloat(document.getElementById(`saprice-${sym}`)?.value);
   const dirRaw = document.getElementById(`sadir-${sym}`)?.value || '';
-  // Empty selection means "no alert" — clear both direction and price
+  // Nothing selected means no alert
   const dir = dirRaw === 'above' || dirRaw === 'below' ? dirRaw : null;
   const update = {
     alert_direction: dir,
@@ -2281,7 +2232,7 @@ async function saveAlertSettings(sym) {
 
 async function resetApp() {
   if (!await confirmDialog('This deletes all data — watchlist, portfolio, trades, and profiles. This cannot be undone.', { title: 'Reset everything', confirmText: 'Delete all data' })) return;
-  // Delete all watchlist items
+  // Clear the watchlist
   for (const t of [...S.watchlist]) await api.del(`/api/watchlist/${t.symbol}`);
   for (const p of [...S.portfolio]) await api.del(`/api/portfolio/${p.id}`);
   for (const t of [...S.trades]) await api.del(`/api/trades/${t.id}`);
@@ -2292,9 +2243,7 @@ async function resetApp() {
   showOnboarding();
 }
 
-// ════════════════════════════════════════════════════════════════
-// STRATEGY PRESETS
-// ════════════════════════════════════════════════════════════════
+// Strategy presets
 async function loadStrategyPresets() {
   try {
     const data = await api.get('/api/strategies/presets');
@@ -2309,7 +2258,7 @@ async function loadStrategyPresets() {
 function _populatePresetDropdown(selectId, presets) {
   const sel = document.getElementById(selectId);
   if (!sel) return;
-  // Keep only the first "— Custom / Manual —" option
+  // Keep the Custom option
   while (sel.options.length > 1) sel.remove(1);
   const types = ['Trend', 'Mean Reversion', 'Calendar', 'TAA', 'Volatility'];
   const byType = {};
@@ -2343,7 +2292,7 @@ const PRESET_TYPE_SLUG = {
   'Volatility':     'volatility',
 };
 
-// ── Quiz data ────────────────────────────────────────────────────
+// Strategy quiz
 const QUIZ_QUESTIONS = [
   {
     q: 'How often do you want to trade?',
@@ -2397,37 +2346,37 @@ const QUIZ_QUESTIONS = [
   },
 ];
 
-// Scoring: QUIZ_SCORING[questionIndex][answerId] = { strategyName: points }
+// points[question][answer] = { strategy: points }
 const QUIZ_SCORING = [
-  // Q1 — trading frequency
+  // Q1: how often
   {
     a: { 'RSI Mean Reversion': 3, 'High Frequency Scalp': 3, 'Oversold Bounce': 2, 'Volatility Filter': 2, 'Earnings Season': 1 },
     b: { 'Momentum Surfer': 3, 'Swing Trader': 3, 'Volume Breakout': 2, 'Golden Cross Hunter': 2, 'Trend Following': 1 },
     c: { 'Sector Rotation': 3, 'Conservative Long-Term': 3, 'Tactical Asset Allocation': 2, 'Golden Cross Hunter': 1 },
     d: { 'Tactical Asset Allocation': 3, 'Conservative Long-Term': 3, 'Classic Balanced': 2, 'Sector Rotation': 1 },
   },
-  // Q2 — loss comfort
+  // Q2: losses
   {
     a: { 'High Frequency Scalp': 3, 'Volume Breakout': 2, 'Volatility Filter': 2, 'Momentum Surfer': 2, 'Earnings Season': 1 },
     b: { 'Momentum Surfer': 3, 'Swing Trader': 3, 'Trend Following': 2, 'Golden Cross Hunter': 2, 'Volume Breakout': 1 },
     c: { 'Oversold Bounce': 3, 'RSI Mean Reversion': 3, 'Earnings Season': 2, 'Classic Balanced': 1, 'Tactical Asset Allocation': 1 },
     d: { 'Conservative Long-Term': 3, 'Tactical Asset Allocation': 3, 'Sector Rotation': 1, 'Classic Balanced': 1 },
   },
-  // Q3 — trading style
+  // Q3: style
   {
     a: { 'Volume Breakout': 3, 'Momentum Surfer': 3, 'Trend Following': 3, 'Golden Cross Hunter': 2, 'Swing Trader': 1 },
     b: { 'RSI Mean Reversion': 3, 'Oversold Bounce': 3, 'High Frequency Scalp': 2, 'Volatility Filter': 1 },
     c: { 'Earnings Season': 3, 'Sector Rotation': 3, 'Classic Balanced': 1 },
     d: { 'Conservative Long-Term': 3, 'Tactical Asset Allocation': 3, 'Sector Rotation': 2 },
   },
-  // Q4 — time commitment
+  // Q4: time
   {
     a: { 'RSI Mean Reversion': 3, 'High Frequency Scalp': 3, 'Volatility Filter': 2, 'Oversold Bounce': 2, 'Earnings Season': 1 },
     b: { 'Momentum Surfer': 2, 'Swing Trader': 2, 'Golden Cross Hunter': 2, 'Volume Breakout': 2, 'Trend Following': 1 },
     c: { 'Classic Balanced': 3, 'Swing Trader': 1, 'Trend Following': 1, 'Golden Cross Hunter': 1 },
     d: { 'Sector Rotation': 3, 'Conservative Long-Term': 3, 'Tactical Asset Allocation': 3, 'Classic Balanced': 1 },
   },
-  // Q5 — technical knowledge
+  // Q5: experience
   {
     a: { 'RSI Mean Reversion': 2, 'High Frequency Scalp': 2, 'Volatility Filter': 2, 'Golden Cross Hunter': 1, 'Earnings Season': 1 },
     b: { 'Momentum Surfer': 1, 'Swing Trader': 1, 'Trend Following': 1, 'Volume Breakout': 1, 'Oversold Bounce': 1 },
@@ -2436,7 +2385,7 @@ const QUIZ_SCORING = [
   },
 ];
 
-// Pre-computed theoretical max score for each strategy (sum of max per question)
+// Highest score each strategy can get
 const QUIZ_MAX_SCORES = {
   'Classic Balanced':        9,
   'Golden Cross Hunter':     9,
@@ -2454,7 +2403,7 @@ const QUIZ_MAX_SCORES = {
   'Volatility Filter':       9,
 };
 
-// Module-level quiz state (UI only — not user data)
+// Quiz state
 let _quizStep = 0;
 let _quizContext = 'ob';
 let _quizKeyBound = false;
@@ -2479,7 +2428,7 @@ function closeStrategyQuiz() {
 
 function _quizKeyHandler(e) {
   if (!document.getElementById('strategy-quiz-modal')?.classList.contains('open')) return;
-  if (_quizStep >= QUIZ_QUESTIONS.length) return;   // on results screen — no keyboard nav
+  if (_quizStep >= QUIZ_QUESTIONS.length) return;   // already on the results
 
   const opts = [...document.querySelectorAll('.quiz-option input[type="radio"]')];
   const currentIdx = opts.findIndex(r => r.checked);
@@ -2541,7 +2490,7 @@ function nextQuizQuestion() {
     _quizStep = n + 1;
     _renderQuizQuestion(_quizStep);
   } else {
-    _quizStep = QUIZ_QUESTIONS.length;  // signals results screen
+    _quizStep = QUIZ_QUESTIONS.length;  // show the results
     _renderQuizResults();
   }
 }
@@ -2612,7 +2561,7 @@ function loadQuizStrategy(name) {
   const ctx = _quizContext;
   closeStrategyQuiz();
   if (ctx === 'pe') {
-    // Open the profile editor for a new profile, then apply the preset
+    // Open a new profile and use the preset
     openProfileEditor(null);
     setTimeout(() => {
       const sel = document.getElementById('pe-preset-select');
@@ -2620,7 +2569,7 @@ function loadQuizStrategy(name) {
       loadStrategyPreset(name, 'pe');
     }, 50);
   } else {
-    // Onboarding — set dropdown and apply
+    // Use it in onboarding
     const sel = document.getElementById('ob-preset-select');
     if (sel) sel.value = name;
     loadStrategyPreset(name, 'ob');
@@ -2635,7 +2584,7 @@ function loadStrategyPreset(name, ctx) {
   const custEl = document.getElementById(custId);
 
   if (!name) {
-    // User picked "Custom / Manual" — unlock sliders, hide card
+    // Custom, unlock the sliders
     _setPresetLock(ctx, false);
     if (infoEl) infoEl.style.display = 'none';
     if (custEl) custEl.style.display = 'none';
@@ -2645,7 +2594,7 @@ function loadStrategyPreset(name, ctx) {
   const preset = S.strategyPresets.find(p => p.name === name);
   if (!preset) return;
 
-  // ── Populate all fields ──────────────────────────────────────
+  // Fill in the fields
   if (ctx === 'ob') {
     _setSliderPct('w-ma',  'w-ma-val',  preset.ma_weight);
     _setSliderPct('w-vol', 'w-vol-val', preset.volume_weight);
@@ -2672,10 +2621,10 @@ function loadStrategyPreset(name, ctx) {
     _setInputVal('pe-mom-days',   preset.momentum_days);
   }
 
-  // ── Info card ────────────────────────────────────────────────
+  // Info card
   _renderPresetInfoCard(preset, infoId);
 
-  // ── Lock sliders ─────────────────────────────────────────────
+  // Lock sliders
   _setPresetLock(ctx, true);
   if (custEl) custEl.style.display = 'flex';
 }
@@ -2738,14 +2687,12 @@ function _setPresetLock(ctx, locked) {
   container.querySelectorAll('input[type="range"]').forEach(sl => { sl.disabled = locked; });
 }
 
-// ════════════════════════════════════════════════════════════════
-// PROFILE EDITOR
-// ════════════════════════════════════════════════════════════════
+// Profile editor
 function openProfileEditor(id) {
   const profile = id ? S.profiles.find(p => p.id === id) : null;
   document.getElementById('pe-id').value = id || '';
   document.getElementById('profile-modal-title').textContent = id ? 'EDIT PROFILE' : 'NEW PROFILE';
-  // Reset preset picker state
+  // Reset the preset picker
   const peSel = document.getElementById('pe-preset-select');
   if (peSel) peSel.value = '';
   document.getElementById('pe-preset-info')?.style.setProperty('display', 'none');
@@ -2824,12 +2771,10 @@ async function deleteProfile(id) {
   renderProfilesList();
 }
 
-// ════════════════════════════════════════════════════════════════
-// ALERTS / NOTIFICATIONS
-// ════════════════════════════════════════════════════════════════
+// Alerts / notifications
 async function requestNotifications() {
   if (!('Notification' in window)) { showToast('Notifications not supported.', 'error'); return; }
-  // BUG-034: treat 'default' as not-yet-asked; only show denied toast if actually denied
+  // Only show the denied message if they said no
   if (Notification.permission === 'granted') {
     S.notifGranted = true;
     document.getElementById('notif-btn').classList.add('active');
@@ -2865,12 +2810,10 @@ function checkAlerts() {
   });
 }
 
-// ════════════════════════════════════════════════════════════════
-// AUTO REFRESH
-// ════════════════════════════════════════════════════════════════
+// Auto refresh
 function startAutoRefresh() {
   stopAutoRefresh();
-  // BUG-029: don't waste cycles refreshing while watchlist is empty
+  // Nothing to refresh
   if (S.watchlist.length === 0) return;
   S.countdownVal = parseInt(S.preferences.interval || 300);
   updateCountdown();
@@ -2893,12 +2836,12 @@ function updateCountdown() {
 function updateMarketStatus() {
   const el = document.getElementById('market-status');
   if (!el) return;
-  const open = isMarketOpen();   // already uses US/Eastern via _etTime()
+  const open = isMarketOpen();   // already in Eastern time
   el.textContent = open ? '● MARKET OPEN' : '○ MARKET CLOSED';
   el.className = 'market-status ' + (open ? 'market-open' : 'market-closed');
 }
 
-// ── Status rail (signature element): session · NY clock · indices · refresh · profile ──
+// Status bar at the bottom
 let _statusRailTimer = null;
 function startStatusRail() {
   if (_statusRailTimer) return;
@@ -2917,16 +2860,16 @@ function updateStatusRail() {
   const rail = document.getElementById('status-rail');
   if (!rail) return;
 
-  // Session + dot
+  // Market open or closed
   const sess = _marketSession();
   const sEl = document.getElementById('rail-session');
   if (sEl) { sEl.className = 'rail-session ' + sess.cls; document.getElementById('rail-session-text').textContent = sess.label; }
 
-  // NY clock
+  // New York time
   const clock = document.getElementById('rail-clock');
   if (clock) clock.textContent = new Date().toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour12: false }) + ' ET';
 
-  // Three indices (from the market-summary cache)
+  // Indexes
   const idxEl = document.getElementById('rail-indices');
   if (idxEl) {
     const indices = (marketSummaryCache && marketSummaryCache.indices) || {};
@@ -2938,7 +2881,7 @@ function updateStatusRail() {
     idxEl.innerHTML = html;
   }
 
-  // Last refresh age
+  // Last refresh
   const refresh = document.getElementById('rail-refresh');
   if (refresh) {
     if (S.lastQuoteRefresh) {
@@ -2949,19 +2892,17 @@ function updateStatusRail() {
     } else refresh.textContent = 'Updating…';
   }
 
-  // Active profile
+  // Profile
   const prof = document.getElementById('rail-profile');
   if (prof) prof.textContent = (S.activeProfile && S.activeProfile.name) ? S.activeProfile.name : 'No profile';
 }
 
-// Leading direction glyph (▲/▼) — direction is never encoded by colour alone
+// Arrow so direction doesn't depend on color
 function dirGlyph(v) { return v > 0 ? '▲ ' : v < 0 ? '▼ ' : '· '; }
-// Signal glyph for BUY/SELL/HOLD badges (shape + colour, never colour alone)
+// Same for BUY/SELL/HOLD
 function sigGlyph(sig) { return sig === 'BUY' ? '▲' : sig === 'SELL' ? '▼' : '■'; }
 
-// ════════════════════════════════════════════════════════════════
-// BACKUP / RESTORE
-// ════════════════════════════════════════════════════════════════
+// Backup and restore
 function downloadBackup() { downloadFile('/api/backup', 'pg-stock-backup.json'); }
 
 function importBackup(input) {
@@ -2980,9 +2921,7 @@ function importBackup(input) {
   input.value = '';
 }
 
-// ════════════════════════════════════════════════════════════════
-// WIDGET GENERATOR
-// ════════════════════════════════════════════════════════════════
+// iOS widget
 function openWidget() {
   document.getElementById('widget-code').textContent = generateScriptableScript();
   openModal('widget-modal');
@@ -3005,7 +2944,7 @@ function copyScript() {
 
 function generateScriptableScript() {
   const syms = S.watchlist.map(t => t.symbol);
-  // BUG-006: use window.location.origin so protocol and port are always correct
+  // Use whatever address the page is on
   const baseUrl = window.location.origin;
 
   return `// ▣ PG Stock Analysis — Scriptable iOS Widget
@@ -3092,7 +3031,7 @@ try {
     const sigText = sigRow.addText(sigIcon + " " + topSignal.symbol + " " + topSignal.signal + " " + topSignal.confidence + "%");
     sigText.textColor = topSignal.signal === "BUY" ? new Color("#2fbf71") : new Color("#e5484d");
     sigText.font = Font.mediumMonospacedSystemFont(9);
-    // Regime badge on the top-signal line (Phase 5 parity)
+    // Regime badge on the top-signal line
     const regime = topSignal.regime && topSignal.regime.label;
     if (regime && regime !== "Undetermined") {
       sigRow.addSpacer(6);
@@ -3151,17 +3090,12 @@ Script.complete();
 `;
 }
 
-// ════════════════════════════════════════════════════════════════
-// MODAL HELPERS
-// ════════════════════════════════════════════════════════════════
+// Modals
 function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 function closeModalOverlay(e, id) { if (e.target === document.getElementById(id)) closeModal(id); }
 
-// ════════════════════════════════════════════════════════════════
-// ════════════════════════════════════════════════════════════════
-// INTERACTIVE CHART
-// ════════════════════════════════════════════════════════════════
+// Chart
 let currentChartSymbol = null;
 let currentChartRange  = '1Y';
 let chartData          = null;
@@ -3176,22 +3110,22 @@ async function openChart(symbol) {
     '<div class="loading-spinner"></div><span>Loading chart data...</span>';
   document.getElementById('chart-container').style.display = 'none';
 
-  // Clear previous news
+  // Clear old news
   const newsEl = document.getElementById('chart-news');
   if (newsEl) newsEl.innerHTML = '';
 
-  // Default range buttons — reset to 1Y
+  // Back to 1Y
   document.querySelectorAll('.chart-range-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.range === '1Y');
   });
 
-  // Always open on chart tab; prepare options tab in background
+  // Start on the chart tab
   switchChartTab('chart');
 
   openModal('chart-modal');
   await loadChartData(symbol, '1Y');
-  loadChartNews(symbol);      // fire-and-forget
-  initOptions(symbol);        // fire-and-forget (pre-load expirations + summary)
+  loadChartNews(symbol);
+  initOptions(symbol);        // loads in the background
 }
 
 async function loadChartData(symbol, range) {
@@ -3222,7 +3156,7 @@ async function setChartRange(range, btn) {
 function renderPlotlyChart(data) {
   const traces = [];
 
-  // ── Candlestick ───────────────────────────────────────────────
+  // Candles
   traces.push({
     type: 'candlestick',
     x: data.dates,
@@ -3238,7 +3172,7 @@ function renderPlotlyChart(data) {
     whiskerwidth: 0,
   });
 
-  // ── MA overlays ───────────────────────────────────────────────
+  // Moving averages
   const maConfigs = [
     { key: 'ma20',  name: 'MA20',  color: '#ff9f0a', checkId: 'ma20-toggle'  },
     { key: 'ma50',  name: 'MA50',  color: '#30d158', checkId: 'ma50-toggle'  },
@@ -3260,7 +3194,7 @@ function renderPlotlyChart(data) {
     });
   });
 
-  // ── Volume bars ───────────────────────────────────────────────
+  // Volume
   const avgVol = data.avg_vol30 || 1;
   const volColors = data.volume.map((v, i) => {
     const up   = i === 0 || data.close[i] >= data.close[i - 1];
@@ -3278,7 +3212,7 @@ function renderPlotlyChart(data) {
     showlegend: false,
   });
 
-  // ── MA50−MA200 Oscillator panel ───────────────────────────────
+  // MA50 - MA200
   const hasMa200 = data.ma200 && data.ma200.some(v => v !== null);
   if (hasMa200) {
     const osc = data.dates.map((_, i) => {
@@ -3291,7 +3225,7 @@ function renderPlotlyChart(data) {
       const prev = i > 0 ? osc[i - 1] : v;
       return (prev == null || v >= prev)
         ? 'rgba(0,230,118,0.60)'    // rising → converging (bullish)
-        : 'rgba(255,82,82,0.60)';   // falling → diverging (bearish)
+        : 'rgba(255,82,82,0.60)';   // falling
     });
     traces.push({
       type: 'bar',
@@ -3303,7 +3237,7 @@ function renderPlotlyChart(data) {
       showlegend: false,
       hovertemplate: 'MA50−MA200: %{y:.2f}<extra></extra>',
     });
-    // Zero crossover scatter markers
+    // Where it crosses zero
     const cxDates = [], cxVals = [];
     for (let i = 1; i < osc.length; i++) {
       if (osc[i - 1] != null && osc[i] != null) {
@@ -3326,7 +3260,7 @@ function renderPlotlyChart(data) {
     }
   }
 
-  // ── Crossover annotations ─────────────────────────────────────
+  // Mark the crossovers
   const plotAnnotations = (data.annotations || []).map(a => ({
     x: a.date, y: a.price,
     xref: 'x', yref: 'y',
@@ -3529,13 +3463,11 @@ function toggleFundamentals() {
   if (chevron) { chevron.textContent = open ? '▲' : '▼'; chevron.classList.toggle('open', open); }
 }
 
-// ════════════════════════════════════════════════════════════════
-// ELECTRON INTEGRATION
-// ════════════════════════════════════════════════════════════════
+// Electron
 function initElectronControls() {
   if (!window.electronAPI) return;
 
-  // Inject compact/full toggle into toolbar
+  // Compact view button
   const toolbar = document.getElementById('toolbar-center');
   if (toolbar) {
     toolbar.innerHTML = `
@@ -3555,14 +3487,12 @@ async function electronToggleAOT() {
 function electronCompact() { window.electronAPI?.setCompactMode(); }
 function electronFull() { window.electronAPI?.setFullMode(); }
 
-// Send quote data to main process for tray menu
+// Send quotes to the tray menu
 function sendQuotesToTray(quotes) {
   window.electronAPI?.sendQuotes(quotes);
 }
 
-// ════════════════════════════════════════════════════════════════
-// TOAST
-// ════════════════════════════════════════════════════════════════
+// Toast
 function showToast(msg, type = '') {
   const el = document.createElement('div');
   el.className = `toast ${type}`;
@@ -3571,9 +3501,7 @@ function showToast(msg, type = '') {
   setTimeout(() => el.remove(), 3500);
 }
 
-// ════════════════════════════════════════════════════════════════
-// THEME TOGGLE
-// ════════════════════════════════════════════════════════════════
+// Theme
 function toggleTheme() {
   S.theme = S.theme === 'dark' ? 'light' : 'dark';
   localStorage.setItem('pg_theme', S.theme);
@@ -3590,8 +3518,7 @@ function applyTheme(theme) {
   rethemeCharts();
 }
 
-// Read chart colors from the live CSS custom properties so Plotly matches the
-// active theme (fixes black-chart-on-light-theme) and re-renders on toggle.
+// Plotly needs the colors from the CSS so the charts match the theme
 function chartColors() {
   const cs = getComputedStyle(document.documentElement);
   const v = n => cs.getPropertyValue(n).trim();
@@ -3600,7 +3527,7 @@ function chartColors() {
 }
 
 function rethemeCharts() {
-  // Re-render whichever Plotly surfaces are currently visible
+  // Redraw the charts that are showing
   try {
     if (document.getElementById('tab-heatmap')?.classList.contains('active')) renderHeatmapTab(true);
     if (document.getElementById('chart-modal')?.classList.contains('open') && typeof currentChartSymbol !== 'undefined' && currentChartSymbol) {
@@ -3610,19 +3537,17 @@ function rethemeCharts() {
   } catch (e) { /* non-fatal */ }
 }
 
-// ════════════════════════════════════════════════════════════════
-// HEATMAP TAB
-// ════════════════════════════════════════════════════════════════
+// Heatmap
 let heatmapRefreshTimer = null;
 
-// BUG-018: force=true skips the auto-refresh timer so the button actually forces a fresh fetch
+// force skips the timer so the button always refreshes
 async function renderHeatmapTab(force = false) {
   const plotEl    = document.getElementById('heatmap-plot');
   const loadingEl = document.getElementById('heatmap-loading');
   const summaryEl = document.getElementById('heatmap-summary');
   if (!plotEl) return;
 
-  // Show loading state
+  // Loading
   if (loadingEl) { loadingEl.style.display = 'flex'; }
   plotEl.style.display = 'none';
   if (summaryEl) summaryEl.textContent = '—';
@@ -3631,7 +3556,7 @@ async function renderHeatmapTab(force = false) {
     const data = await api.get('/api/heatmap');
     if (data.error) throw new Error(data.error);
 
-    // Backend returns: { sectors: [{symbol, name, pct, price}, ...], n_up, n_dn, generated_at }
+    // { sectors: [{symbol, name, pct, price}], n_up, n_dn, generated_at }
     const sectors = data.sectors || [];
     if (sectors.length === 0) throw new Error('No sector data returned');
 
@@ -3640,7 +3565,7 @@ async function renderHeatmapTab(force = false) {
     const prices = sectors.map(s => s.price ?? 0);
     const names  = sectors.map(s => s.name  || s.symbol);
 
-    // Helper: format a % value that may be 0 (defaulted) or a real number
+    // Format the percent
     const fmtPct = (p) => `${p >= 0 ? '+' : ''}${p.toFixed(2)}%`;
 
     const maxAbs = Math.max(...pcts.map(p => Math.abs(p)), 0.01);
@@ -3686,7 +3611,7 @@ async function renderHeatmapTab(force = false) {
     plotEl.style.display = '';
     Plotly.newPlot(plotEl, [trace], layout, { responsive: true, displayModeBar: false });
 
-    // Summary line — guard bestI/worstI in case all pcts are 0
+    // Summary line, all the percents could be 0
     const up     = pcts.filter(p => p > 0).length;
     const dn     = pcts.filter(p => p < 0).length;
     const avg    = pcts.length ? (pcts.reduce((a, b) => a + b, 0) / pcts.length) : 0;
@@ -3703,7 +3628,7 @@ async function renderHeatmapTab(force = false) {
     const updEl = document.getElementById('heatmap-updated');
     if (updEl) updEl.textContent = now;
 
-    // Auto-refresh every 5 min while tab is active (skip scheduling when forced)
+    // Refresh every 5 min while the tab is open
     if (!force) {
       if (heatmapRefreshTimer) clearTimeout(heatmapRefreshTimer);
       heatmapRefreshTimer = setTimeout(() => {
@@ -3718,10 +3643,7 @@ async function renderHeatmapTab(force = false) {
   }
 }
 
-// ════════════════════════════════════════════════════════════════
-// CORRELATION TAB
-// ════════════════════════════════════════════════════════════════
-// BUG-018: force parameter accepted for consistency with refresh button
+// Correlation
 async function renderCorrelationTab(force = false) {
   const plotEl    = document.getElementById('corr-plot');
   const loadingEl = document.getElementById('corr-loading');
@@ -3740,13 +3662,13 @@ async function renderCorrelationTab(force = false) {
     const data = await api.post('/api/correlation', { tickers: S.watchlist.map(t => t.symbol) });
     if (data.error) throw new Error(data.error);
 
-    // Backend returns: { tickers: [...], matrix: [[...], ...], generated_at }
-    const symbols = data.tickers;   // was data.symbols — wrong key
+    // { tickers: [], matrix: [[]], generated_at }
+    const symbols = data.tickers;
     const matrix  = data.matrix;
     if (!symbols || !symbols.length) throw new Error('No correlation data returned');
     const n = symbols.length;
 
-    // Text labels for each cell — guard against null/undefined from API
+    // Cell labels, some can be null
     const textMatrix = matrix.map((row, ri) =>
       row.map((v, ci) => (ri === ci ? '—' : v != null ? v.toFixed(2) : '—'))
     );
@@ -3799,9 +3721,7 @@ async function renderCorrelationTab(force = false) {
   }
 }
 
-// ════════════════════════════════════════════════════════════════
-// CHART NEWS (Finnhub)
-// ════════════════════════════════════════════════════════════════
+// Chart news
 async function loadChartNews(symbol) {
   const el = document.getElementById('chart-news');
   if (!el) return;
@@ -3809,7 +3729,7 @@ async function loadChartNews(symbol) {
   try {
     const data = await api.get(`/api/news/${symbol}`);
 
-    // Backend returns: { articles: [...] }  OR  { no_key: true, articles: [] }
+    // { articles: [] }, plus no_key if there's no Finnhub key
     if (!data || data.no_key) return;
     const rawArticles = data.articles || [];
     if (rawArticles.length === 0) return;
@@ -3821,7 +3741,7 @@ async function loadChartNews(symbol) {
       const sentLabel = a.sentiment === 'bull' ? 'BULLISH'
                       : a.sentiment === 'bear' ? 'BEARISH'
                       : 'NEUTRAL';
-      // Escape any quotes in the URL to avoid HTML attribute issues
+      // Quotes in the URL would break the HTML
       const safeUrl = (a.url || '').replace(/"/g, '%22');
       return `
         <div class="news-item">
@@ -3844,23 +3764,21 @@ async function loadChartNews(symbol) {
       <div class="news-articles">${articleHtml}</div>`;
 
   } catch (e) {
-    // Silently fail — news is supplementary
+    // Fine to skip the news
   }
 }
 
-// ════════════════════════════════════════════════════════════════
-// OPTIONS CHAIN
-// ════════════════════════════════════════════════════════════════
-let _optCache       = {};   // key: `${sym}|${expiry}` → { ts, data }
+// Options chain
+let _optCache       = {};   // `${sym}|${expiry}` -> { ts, data }
 let _optSide        = 'calls';
 let _optSortCol     = 'strike';
 let _optSortDir     = 'asc';
 let _optCurrentExpiry = null;
-let _optCurrentChain  = null;   // { calls:[], puts:[] }
+let _optCurrentChain  = null;   // { calls: [], puts: [] }
 
-const OPT_CACHE_MS  = 2 * 60 * 1000;   // 2-minute TTL
+const OPT_CACHE_MS  = 2 * 60 * 1000;   // 2 min
 
-// ── Tab switcher ─────────────────────────────────────────────────────────────
+// Switch tabs
 function switchChartTab(tab) {
   const isChart   = tab === 'chart';
   document.getElementById('chart-tab-chart').style.display   = isChart ? '' : 'none';
@@ -3869,14 +3787,14 @@ function switchChartTab(tab) {
   document.getElementById('chart-tab-btn-chart').classList.toggle('active', isChart);
   document.getElementById('chart-tab-btn-options').classList.toggle('active', !isChart);
 
-  // Show/hide chart-specific header controls (range, MA toggles, reset)
+  // Hide the chart buttons on the options tab
   const ctrl = document.getElementById('chart-header-controls');
   if (ctrl) ctrl.style.display = isChart ? '' : 'none';
 }
 
-// ── Bootstrap: load expirations + summary in background ──────────────────────
+// Load expirations and summary
 async function initOptions(symbol) {
-  // Reset UI
+  // Reset
   const sel = document.getElementById('opt-expiry-select');
   if (sel) { sel.innerHTML = '<option>Loading…</option>'; sel.disabled = true; }
   const sumBar = document.getElementById('opt-summary-bar');
@@ -3884,13 +3802,12 @@ async function initOptions(symbol) {
   _optCurrentChain  = null;
   _optCurrentExpiry = null;
 
-  // Parallel: fetch expirations + summary
   const [expirations, summary] = await Promise.all([
     _fetchExpirations(symbol),
     _fetchOptionsSummary(symbol),
   ]);
 
-  // Populate expiry dropdown
+  // Expiration dropdown
   if (sel) {
     sel.innerHTML = '';
     if (!expirations || !expirations.length) {
@@ -3908,14 +3825,14 @@ async function initOptions(symbol) {
     }
   }
 
-  // Render summary bar
+  // Summary
   _renderSummaryBar(summary);
 
-  // Pre-load the first expiry chain in background
+  // Load the first expiration
   if (_optCurrentExpiry) {
     _fetchOptionsChain(symbol, _optCurrentExpiry).then(chain => {
       _optCurrentChain = chain;
-      // Only render if OPTIONS tab is currently active
+      // Only draw it if the tab is open
       if (document.getElementById('chart-tab-options').style.display !== 'none') {
         _renderChainTable(chain ? chain[_optSide] : null);
         if (chain) _renderIVSmile(chain.calls, chain.puts, _optCurrentExpiry);
@@ -3924,7 +3841,7 @@ async function initOptions(symbol) {
   }
 }
 
-// ── Fetch helpers ─────────────────────────────────────────────────────────────
+// Fetch
 async function _fetchExpirations(symbol) {
   try {
     const data = await api.get(`/api/options/expirations/${encodeURIComponent(symbol)}`);
@@ -3959,7 +3876,7 @@ async function _fetchOptionsChain(symbol, expiry) {
   }
 }
 
-// ── Summary bar renderer ──────────────────────────────────────────────────────
+// Summary bar
 function _renderSummaryBar(summary) {
   const bar = document.getElementById('opt-summary-bar');
   if (!bar) return;
@@ -4000,7 +3917,7 @@ function _renderSummaryBar(summary) {
     </span>`;
 }
 
-// ── Expiry change handler ────────────────────────────────────────────────────
+// Expiration changed
 async function onExpiryChange(expiry) {
   _optCurrentExpiry = expiry;
   const wrap = document.getElementById('opt-chain-wrap');
@@ -4012,7 +3929,7 @@ async function onExpiryChange(expiry) {
   if (chain) _renderIVSmile(chain.calls, chain.puts, expiry);
 }
 
-// ── Side toggle ──────────────────────────────────────────────────────────────
+// Calls or puts
 function _setSide(side) {
   _optSide = side;
   document.getElementById('opt-btn-calls').classList.toggle('active', side === 'calls');
@@ -4022,7 +3939,7 @@ function _setSide(side) {
   }
 }
 
-// ── Sort helpers ─────────────────────────────────────────────────────────────
+// Sorting
 function _setSort(col) {
   if (_optSortCol === col) {
     _optSortDir = _optSortDir === 'asc' ? 'desc' : 'asc';
@@ -4043,7 +3960,7 @@ function _sortChain(rows, col, dir) {
   });
 }
 
-// ── Chain table renderer ─────────────────────────────────────────────────────
+// Chain table
 function _renderChainTable(rows) {
   const wrap = document.getElementById('opt-chain-wrap');
   if (!wrap) return;
@@ -4104,7 +4021,7 @@ function _renderChainTable(rows) {
     </div>`;
 }
 
-// ── IV Smile chart (Plotly) ──────────────────────────────────────────────────
+// IV smile
 function _renderIVSmile(calls, puts, expiry) {
   const el = document.getElementById('opt-iv-chart');
   if (!el) return;
@@ -4161,13 +4078,12 @@ function _renderIVSmile(calls, puts, expiry) {
   });
 }
 
-// ── Handle chart tab click when options tab is active (lazy render) ───────────
-// Ensures the chain table shows if user switches back to options tab manually
+// Draw the table when going back to the options tab
 document.addEventListener('DOMContentLoaded', () => {
   const optBtn = document.getElementById('chart-tab-btn-options');
   if (optBtn) {
     optBtn.addEventListener('click', () => {
-      // Only re-render chain if the CHAIN subtab is currently active
+      // Only if the chain is showing
       const chainTab = document.getElementById('opt-subtab-chain');
       if (chainTab && chainTab.style.display !== 'none' && _optCurrentChain) {
         _renderChainTable(_optCurrentChain[_optSide]);
@@ -4176,15 +4092,13 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Register options quiz keyboard handler (always active; checked by display state)
+  // Keyboard for the options quiz
   document.addEventListener('keydown', _optQuizKeyHandler);
 });
 
-// ════════════════════════════════════════════════════════════════
-// OPTIONS STRATEGIES — browser + questionnaire engine
-// ════════════════════════════════════════════════════════════════
+// Options strategies
 
-// Type → hex color (Income=blue, Directional=green, Volatility=orange, Hedging=purple, Arbitrage=yellow)
+// Color for each type
 const OPT_STRATEGY_TYPE_COLORS = {
   'Income':      '#3b82f6',
   'Directional': '#22c55e',
@@ -4195,7 +4109,7 @@ const OPT_STRATEGY_TYPE_COLORS = {
 
 let _osFilterActive = 'All';
 
-// ── Options subtab switcher ───────────────────────────────────────────────────
+// Switch subtabs
 function switchOptSubtab(tab) {
   ['chain', 'strategies', 'quiz'].forEach(t => {
     const el  = document.getElementById(`opt-subtab-${t}`);
@@ -4210,7 +4124,7 @@ function switchOptSubtab(tab) {
   }
 }
 
-// ── Strategy grid ─────────────────────────────────────────────────────────────
+// Strategy cards
 function filterOptStrategies(type) {
   _osFilterActive = type;
   document.querySelectorAll('.os-filter-btn').forEach(b =>
@@ -4317,9 +4231,7 @@ function toggleOptStrategyCard(id) {
   if (hint) hint.textContent = isOpen ? '▾ expand for full detail' : '▴ collapse';
 }
 
-// ════════════════════════════════════════════════════════════════
-// OPTIONS QUESTIONNAIRE — 7 questions, weighted scoring
-// ════════════════════════════════════════════════════════════════
+// Options quiz
 
 const OPT_QUIZ_QUESTIONS = [
   {
@@ -4394,7 +4306,7 @@ const OPT_QUIZ_QUESTIONS = [
 
 let _optQuizStep     = 0;
 let _optQuizAnswers  = Array(OPT_QUIZ_QUESTIONS.length).fill(null);
-let _optQuizKeyBound = false;   // keyboard handler is registered once at DOMContentLoaded
+let _optQuizKeyBound = false;   // so the keys only get added once
 
 function openOptQuiz() {
   _optQuizStep    = 0;
@@ -4402,11 +4314,11 @@ function openOptQuiz() {
   switchOptSubtab('quiz');
 }
 
-// ── Key handler (always registered; checks subtab visibility) ────────────────
+// Quiz keys
 function _optQuizKeyHandler(e) {
   const quizEl = document.getElementById('opt-subtab-quiz');
   if (!quizEl || quizEl.style.display === 'none') return;
-  if (_optQuizStep >= OPT_QUIZ_QUESTIONS.length) return;   // results screen
+  if (_optQuizStep >= OPT_QUIZ_QUESTIONS.length) return;   // on the results
 
   const opts = [...document.querySelectorAll('.opt-quiz-option input[type="radio"]')];
   const cur  = opts.findIndex(r => r.checked);
@@ -4425,7 +4337,7 @@ function _optQuizKeyHandler(e) {
   }
 }
 
-// ── Render question ──────────────────────────────────────────────────────────
+// Draw the question
 function _renderOptQuizQuestion(n) {
   const body = document.getElementById('opt-quiz-body');
   if (!body) return;
@@ -4473,7 +4385,7 @@ function nextOptQuizQuestion() {
     _optQuizStep = n + 1;
     _renderOptQuizQuestion(_optQuizStep);
   } else {
-    _optQuizStep = OPT_QUIZ_QUESTIONS.length;   // signals results screen
+    _optQuizStep = OPT_QUIZ_QUESTIONS.length;   // show the results
     _renderOptQuizResults();
   }
 }
@@ -4482,13 +4394,13 @@ function prevOptQuizQuestion() {
   if (_optQuizStep > 0) { _optQuizStep--; _renderOptQuizQuestion(_optQuizStep); }
 }
 
-// ── Scoring engine ────────────────────────────────────────────────────────────
-// weights: directional 0.35 | iv_environment 0.30 | capital 0.20 | obj+greek 0.15
-// Hard filters applied first (result = 0 if any fail).
+// Score the strategies
+// direction 0.35, IV 0.30, capital 0.20, goal and greeks 0.15
+// Breaking a hard rule scores 0
 function calculateOptQuizResults() {
   const [q1, q2, q3, q4, q5, q6, q7] = _optQuizAnswers;
 
-  // Map answers to semantic labels
+  // Turn the answers into labels
   const userView   = { a:'bullish', b:'bullish', c:'neutral', d:'bearish', e:'bearish' }[q1] || 'neutral';
   const strongDir  = q1 === 'a' || q1 === 'e';
   const capTier    = { a:'cap_low', b:'cap_low_med', c:'cap_med', d:'cap_high' }[q2] || 'cap_med';
@@ -4499,33 +4411,33 @@ function calculateOptQuizResults() {
   const greekPref  = { a:'theta', b:'delta', c:'vega', d:'negative_vega' }[q7] || 'theta';
 
   return OPTIONS_STRATEGIES.map(s => {
-    // ── Hard filters ─────────────────────────────────────────────────────────
-    // 1. Undefined risk + user wants defined_only → eliminate
+    // Hard rules
+    // 1. Undefined risk but they want defined
     if (s.risk_type === 'undefined' && riskPref === 'defined_only') {
       return { ...s, score: 0, matchPct: 0 };
     }
-    // 2. High-capital strategy + tiny account → eliminate
+    // 2. Too expensive for the account
     if (s.capital_tier === 'high' && capTier === 'cap_low') {
       return { ...s, score: 0, matchPct: 0 };
     }
-    // 3. Margin strategy + strictly defined-only user → eliminate
+    // 3. Needs margin but they want defined risk
     if (s.margin_required && riskPref === 'defined_only') {
       return { ...s, score: 0, matchPct: 0 };
     }
 
-    // ── Soft scores ───────────────────────────────────────────────────────────
-    // 1. Directional alignment (weight 0.35)
+    // Scores
+    // 1. Direction (0.35)
     let directional = 0;
     if (s.compatible_views.includes(userView)) {
       directional = strongDir ? 1.0 : 0.88;
     } else if (s.compatible_views.length >= 3) {
-      directional = 0.50;   // wide/flexible strategy
+      directional = 0.50;   // works either way
     } else {
-      directional = 0.08;   // misaligned but not eliminated
+      directional = 0.08;   // wrong direction
     }
     if (strongDir && s.type === 'Directional') directional = Math.min(1.0, directional + 0.10);
 
-    // 2. IV environment match (weight 0.30)
+    // 2. IV (0.30)
     let ivMatch = 0;
     if (ivEnv === 'low') {
       ivMatch = s.iv_regime === 'low' ? 1.0 : s.iv_regime === 'any' ? 0.60 : 0.15;
@@ -4541,7 +4453,7 @@ function calculateOptQuizResults() {
       else                                              ivMatch = 0.10;
     }
 
-    // 3. Capital efficiency (weight 0.20)
+    // 3. Capital (0.20)
     const capMatrix = {
       cap_low:     { low: 1.0, medium: 0.45, high: 0.0  },
       cap_low_med: { low: 1.0, medium: 0.90, high: 0.25 },
@@ -4550,12 +4462,12 @@ function calculateOptQuizResults() {
     };
     const capital = (capMatrix[capTier] || capMatrix['cap_med'])[s.capital_tier] ?? 0.5;
 
-    // 4. Objective + Greek match combined (weight 0.15)
+    // 4. Goal and greeks (0.15)
     const objMatch   = s.compatible_objectives.includes(objective)  ? 1.0 : 0.08;
     const greekMatch = s.compatible_greeks_pref.includes(greekPref) ? 1.0 : 0.12;
     const objGreek   = (objMatch + greekMatch) / 2;
 
-    // Horizon bonus: multiply score by 0.82–1.00
+    // Time horizon, multiplies by 0.82-1.00
     const horizonBonus = s.compatible_horizons.includes(horizon) ? 1.0 : 0.82;
 
     const rawScore = (directional * 0.35 + ivMatch * 0.30 + capital * 0.20 + objGreek * 0.15) * horizonBonus;
@@ -4565,7 +4477,7 @@ function calculateOptQuizResults() {
   }).sort((a, b) => b.matchPct - a.matchPct || b.score - a.score);
 }
 
-// ── Results screen ────────────────────────────────────────────────────────────
+// Results
 function _renderOptQuizResults() {
   const body = document.getElementById('opt-quiz-body');
   if (!body) return;
@@ -4608,7 +4520,7 @@ function _renderOptQuizResults() {
     </div>`;
 }
 
-// Navigate to the matching strategy card in STRATEGIES subtab
+// Go to the strategy's card
 function viewOptStrategyCard(id) {
   filterOptStrategies('All');
   switchOptSubtab('strategies');
@@ -4621,21 +4533,19 @@ function viewOptStrategyCard(id) {
   }, 120);
 }
 
-// ════════════════════════════════════════════════════════════════
-// OPTIONS SIGNALS TAB
-// ════════════════════════════════════════════════════════════════
+// Options signals tab
 
-// ── State ─────────────────────────────────────────────────────
+// State
 const optSigState = {
   strategyId:   null,
-  params:       {},          // user overrides  (ivr_min, ivr_max, rsi_signal, iv_regime, trend_requirement)
-  extraTickers: [],          // additional tickers beyond watchlist
+  params:       {},          // overrides from the user
+  extraTickers: [],          // on top of the watchlist
   quizAnswers:  [],
   quizStep:     0,
   results:      [],
 };
 
-// Type → accent colour (matches existing OPT_STRATEGY_TYPE_COLORS)
+// Color for each type
 const _OPTSIG_TYPE_COLORS = {
   Income:      '#3b82f6',
   Directional: '#22c55e',
@@ -4644,24 +4554,24 @@ const _OPTSIG_TYPE_COLORS = {
   Arbitrage:   '#eab308',
 };
 
-// ── Tab entry point ───────────────────────────────────────────
+// Open the tab
 function renderOptSigTab() {
-  // First visit: show landing
+  // First time
   if (!optSigState.strategyId) {
     _optSigShowLanding();
   } else {
-    // Already has a strategy selected — show results
+    // Already picked a strategy
     document.getElementById('optsig-landing').style.display = 'none';
     document.getElementById('optsig-results').style.display = '';
   }
 }
 
-// ── Landing ───────────────────────────────────────────────────
+// Landing page
 function _optSigShowLanding() {
   document.getElementById('optsig-landing').style.display = '';
   document.getElementById('optsig-results').style.display = 'none';
 
-  // Render strategy pill buttons
+  // Strategy buttons
   const pillWrap = document.getElementById('optsig-strategy-pills');
   if (pillWrap && OPTIONS_STRATEGIES) {
     pillWrap.innerHTML = OPTIONS_STRATEGIES.map(s => {
@@ -4673,7 +4583,7 @@ function _optSigShowLanding() {
   }
 }
 
-// ── Quiz entry ────────────────────────────────────────────────
+// Quiz
 function optSigStartQuiz() {
   optSigState.quizAnswers = [];
   optSigState.quizStep = 0;
@@ -4681,8 +4591,8 @@ function optSigStartQuiz() {
   _optSigRenderQuestion();
 }
 
-// Uses the same OPT_QUIZ_QUESTIONS defined in app.js (options tab)
-// Answers stored as option id strings: 'a', 'b', 'c', etc.
+// Same questions as the options tab
+// answers are 'a', 'b', 'c'...
 function _optSigRenderQuestion() {
   const body = document.getElementById('optsig-quiz-body');
   if (!body) return;
@@ -4744,15 +4654,14 @@ function optSigNextQ() {
 }
 
 function _optSigCalculateResults() {
-  // Temporarily borrow the existing scoring engine by swapping its answer array
+  // Swap in these answers to reuse the scoring, then swap back
   const savedAnswers = _optQuizAnswers.slice();
   _optQuizAnswers.splice(0, _optQuizAnswers.length,
     ...OPT_QUIZ_QUESTIONS.map((_, i) => optSigState.quizAnswers[i] || null));
 
-  const ranked = calculateOptQuizResults(); // returns sorted array of {…s, matchPct}
+  const ranked = calculateOptQuizResults(); // sorted, best first
   const top5   = ranked.slice(0, 5);
 
-  // Restore
   _optQuizAnswers.splice(0, _optQuizAnswers.length, ...savedAnswers);
 
   closeModal('optsig-quiz-modal');
@@ -4760,7 +4669,7 @@ function _optSigCalculateResults() {
 }
 
 function _optSigShowQuizResults(top5) {
-  // Show results inline on landing before redirect
+  // Show the results before moving on
   const landing = document.getElementById('optsig-landing');
   const color0  = _OPTSIG_TYPE_COLORS[top5[0]?.type] || '#3b82f6';
   landing.querySelector('.optsig-landing-inner').innerHTML = `
@@ -4795,22 +4704,22 @@ function _optSigShowQuizResults(top5) {
     </div>`;
 }
 
-// ── Strategy selection & scan ─────────────────────────────────
+// Pick a strategy and scan
 function optSigSelectStrategy(strategyId) {
   optSigState.strategyId = strategyId;
 
-  // Sync params from strategy config
+  // Reset the settings
   const strat = OPTIONS_STRATEGIES.find(s => s.id === strategyId);
-  optSigState.params = {};  // start clean, let backend use defaults
+  optSigState.params = {};
 
   document.getElementById('optsig-landing').style.display = 'none';
   document.getElementById('optsig-results').style.display = '';
 
-  // Render strategy header card
+  // Header
   _optSigRenderStrategyHeader(strat);
-  // Sync param controls to strategy defaults
+  // Controls
   _optSigSyncParamControls(strat);
-  // Kick off scan
+  // Scan
   optSigScan();
 }
 
@@ -4866,17 +4775,17 @@ function _optSigSyncParamControls(strat) {
   }
 }
 
-// ── Param control handler ─────────────────────────────────────
+// Settings changed
 function optSigParamChange(key, value) {
   const numKeys = ['ivr_min', 'ivr_max', 'dte_entry', 'profit_target_pct'];
   optSigState.params[key] = numKeys.includes(key) ? parseFloat(value) : value;
 
-  // Update display labels for sliders
+  // Slider labels
   if (key === 'ivr_min') document.getElementById('optsig-ivr-min-v').textContent = value;
   if (key === 'ivr_max') document.getElementById('optsig-ivr-max-v').textContent = value >= 100 ? '—' : value;
 }
 
-// ── Extra tickers ─────────────────────────────────────────────
+// Extra tickers
 function optSigAddTickers() {
   const inp = document.getElementById('optsig-extra-input');
   if (!inp) return;
@@ -4903,7 +4812,7 @@ function optSigRemoveTicker(sym) {
   _optSigRenderExtraChips();
 }
 
-// ── Scan / fetch ──────────────────────────────────────────────
+// Scan
 async function optSigScan() {
   const cardsEl = document.getElementById('optsig-cards');
   cardsEl.innerHTML = `<div class="loading-screen"><div class="loading-spinner"></div>
@@ -4912,12 +4821,12 @@ async function optSigScan() {
   const stratId = optSigState.strategyId;
   if (!stratId) return;
 
-  // Build query
+  // Query
   const params = new URLSearchParams();
   if (optSigState.extraTickers.length) {
     params.set('tickers', optSigState.extraTickers.join(','));
   }
-  // Custom param overrides
+  // Overrides
   const overrides = optSigState.params;
   if (overrides.ivr_min != null)            params.set('ivr_min', overrides.ivr_min);
   if (overrides.ivr_max != null && overrides.ivr_max < 100) params.set('ivr_max', overrides.ivr_max);
@@ -4937,7 +4846,7 @@ async function optSigScan() {
   }
 }
 
-// ── Reset ─────────────────────────────────────────────────────
+// Reset
 function optSigReset() {
   optSigState.strategyId = null;
   optSigState.params = {};
@@ -4946,7 +4855,7 @@ function optSigReset() {
   _optSigShowLanding();
 }
 
-// ── Render recommendation cards ───────────────────────────────
+// Result cards
 function _optSigRenderCards(results) {
   const wrap = document.getElementById('optsig-cards');
   if (!results || !results.length) {
@@ -4972,12 +4881,12 @@ function _optSigRenderCards(results) {
 function _optSigBuildCard(r, stratColor) {
   const sigClass = { OPEN: 'optsig-sig-open', MONITOR: 'optsig-sig-monitor', AVOID: 'optsig-sig-avoid' }[r.signal] || '';
   const t   = r.suggested_trade;
-  const pep = r.plain_english_plan;   // Change 3
+  const pep = r.plain_english_plan;
 
-  // Confidence bar
+  // Confidence
   const confColor = r.confidence >= 65 ? '#22c55e' : r.confidence >= 38 ? '#f59e0b' : '#ef4444';
 
-  // ── Change 4: Max-loss badge (prominent, top of card) ─────────────────────
+  // Max loss
   const mlBadge = (() => {
     if (!t) return '';
     const ml = t.max_loss;
@@ -4991,7 +4900,7 @@ function _optSigBuildCard(r, stratColor) {
     </div>`;
   })();
 
-  // ── Change 5: Earnings risk banner ────────────────────────────────────────
+  // Earnings warning
   const earnBanner = r.earnings_risk
     ? `<div class="optsig-earnings-banner">
         ⚠ <strong>EARNINGS RISK:</strong> ${esc(r.ticker)} reports on
@@ -5002,7 +4911,7 @@ function _optSigBuildCard(r, stratColor) {
        </div>`
     : '';
 
-  // Legs table (power-user detail)
+  // Legs
   let legsHtml = '';
   if (t && t.legs && t.legs.length) {
     legsHtml = `<table class="optsig-legs-table">
@@ -5022,7 +4931,7 @@ function _optSigBuildCard(r, stratColor) {
     </table>`;
   }
 
-  // Credit/debit label
+  // Credit or debit
   let cdLabel = '—';
   if (t && t.credit_debit != null) {
     const val = t.credit_debit;
@@ -5034,7 +4943,7 @@ function _optSigBuildCard(r, stratColor) {
   const mlLabel = (t && t.max_loss != null) ? `$${Math.abs(t.max_loss).toFixed(0)}` : 'Unlimited';
   const mgLabel = (t && t.max_gain != null) ? `$${t.max_gain.toFixed(0)}` : 'Unlimited';
 
-  // ── Change 3: Plain English Plan block ────────────────────────────────────
+  // Plain English plan
   const planHtml = pep ? `
     <div class="optsig-plan">
       <div class="optsig-plan-header">
@@ -5077,7 +4986,7 @@ function _optSigBuildCard(r, stratColor) {
       </div>
     </div>` : '';
 
-  // Reasoning list (why this ticker scored the way it did)
+  // Reasons
   const reasonsHtml = r.reasons && r.reasons.length
     ? `<details class="optsig-reasons-wrap">
          <summary class="optsig-reasons-toggle">Why this score? ▸</summary>
@@ -5085,7 +4994,7 @@ function _optSigBuildCard(r, stratColor) {
        </details>`
     : '';
 
-  // ── Metrics row with tooltips ─────────────────────────────────────────────
+  // Metrics
   const metricTips = {
     'PRICE':  'Current market price of the stock.',
     'IV':     'Implied Volatility — how much the market expects the stock to move. Higher = pricier options.',
@@ -5113,7 +5022,7 @@ function _optSigBuildCard(r, stratColor) {
 
   return `
     <div class="optsig-card optsig-card-${r.signal.toLowerCase()}">
-      <!-- Header: ticker + signal + max-loss badge (Change 4) -->
+      <!-- Header: ticker + signal + max-loss badge -->
       <div class="optsig-card-header">
         <div class="optsig-card-ticker">
           <span class="optsig-ticker-sym">${esc(r.ticker)}</span>
@@ -5128,10 +5037,10 @@ function _optSigBuildCard(r, stratColor) {
         </div>
       </div>
 
-      <!-- Change 5: Earnings banner (if applicable) -->
+      <!-- Earnings banner (if applicable) -->
       ${earnBanner}
 
-      <!-- Change 3: Plain English Plan (first thing beginner sees) -->
+      <!-- Plain English plan -->
       ${planHtml}
 
       <!-- Metrics row with inline tooltips -->
