@@ -1,8 +1,8 @@
 flask ~= 3.1.0
-flask-cors ~= 6.0.2
-yfinance ~= 1.3.0
-pandas ~= 3.0.2
 flask-sqlalchemy ~= 3.1.1
+gunicorn ~= 27.0
+pandas ~= 3.0.2
 psycopg2-binary ~= 2.9.9
-gunicorn ~= 23.0.0
-requests ~= 2.32.3
+requests ~= 2.34.0
+# Yahoo changes things without warning and the fixes come in minor releases
+yfinance ~= 1.9

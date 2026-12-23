@@ -1,202 +1,168 @@
-"""Scoreboard and time machine tests"""
-import os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-os.environ["DISABLE_ALERT_ENGINE"] = "1"
+"""Scoreboard maths, replay and the time machine"""
+from datetime import date, timedelta
 
 import numpy as np
-import pandas as pd
+import pytest
+from helpers import bars
 
-from analysis import replay_signals, DEFAULT_PROFILE
-import scoreboard as sb
-
-
-def make_df(n, seed=1, with_raw=False, split_at=None, split=1.0):
-    rng = np.random.default_rng(seed)
-    closes = 50 + np.cumsum(np.abs(rng.normal(0.15, 0.6, n)))   # drifts up
-    idx = pd.date_range("2022-01-03", periods=n, freq="B")
-    opens = np.r_[closes[0], closes[:-1]]
-    highs = np.maximum(opens, closes) * 1.01
-    lows = np.minimum(opens, closes) * 0.99
-    data = {"Open": opens, "High": highs, "Low": lows, "Close": closes,
-            "Volume": np.full(n, 1e6)}
-    if with_raw:
-        raw = closes.copy()
-        if split_at is not None:           # price before the split
-            raw[:split_at] = closes[:split_at] * split
-        data["CloseRaw"] = raw
-    return pd.DataFrame(data, index=idx)
+from pgstock import market
+from pgstock import scoreboard as sb
+from pgstock import snapshots as snap
+from pgstock.models import PricesDaily, SignalSnapshot
+from pgstock.presets import DEFAULT_PROFILE
+from pgstock.signals import replay_signals
 
 
-# 1. No lookahead
-full = make_df(300, seed=7)
-t_idx = 250
-t_date = full.index[t_idx].date()
-rec_full = replay_signals("X", full, DEFAULT_PROFILE, as_of=t_date)
-rec_trunc = replay_signals("X", full.iloc[:t_idx + 1], DEFAULT_PROFILE, as_of=t_date)
-assert rec_full and rec_trunc, "replay produced no record"
-a_full, a_trunc = rec_full[0]["analysis"], rec_trunc[0]["analysis"]
-assert a_full is not None
-# Adding future bars shouldn't change a past signal
-assert a_full == a_trunc, "LOOKAHEAD BIAS: reconstruction at t changed when future bars were present!"
-assert rec_full[0]["signed_score"] == rec_trunc[0]["signed_score"]
-print(f"PASS: LOOKAHEAD GUARD — reconstruction at {t_date} is identical with/without future bars")
+# No lookahead
+def test_past_signals_ignore_the_future():
+    rng = np.random.default_rng(7)
+    full = bars(50 + np.cumsum(np.abs(rng.normal(0.15, 0.6, 300))))
+    day = full.index[250].date()
+    a, b = (replay_signals("X", h, DEFAULT_PROFILE, as_of=day)[0] for h in (full, full.iloc[:251]))
+    assert a["analysis"] is not None
+    assert a["analysis"] == b["analysis"] and a["signed_score"] == b["signed_score"]
 
-# 2. Forward returns, worked out by hand
-prices = [{"close": 100, "open": 100}, {"close": 101, "open": 100.5},
-          {"close": 103, "open": 102}, {"close": 99, "open": 100}, {"close": 110, "open": 105},
-          {"close": 108, "open": 109}]
-fr = sb.forward_returns(prices, 0, horizons=[1, 5])
-assert abs(fr[1]["cc"] - (101/100 - 1)) < 1e-5
-assert abs(fr[1]["no"] - (101/100.5 - 1)) < 1e-5     # close[1]/open[1]
-assert abs(fr[5]["cc"] - (108/100 - 1)) < 1e-5 and fr[5]["matured"]
-fr_edge = sb.forward_returns(prices, 5, horizons=[1])
-assert fr_edge[1]["matured"] is False and fr_edge[1]["cc"] is None   # not finished yet, not 0
-print("PASS: forward returns cc/no + matured/pending at series edge")
 
-# 3. Hit rate
-assert sb.hit_absolute("BUY", 0.02) == 1 and sb.hit_absolute("BUY", -0.02) == 0
-assert sb.hit_absolute("SELL", -0.02) == 1 and sb.hit_absolute("SELL", 0.02) == 0
-assert sb.hit_absolute("HOLD", 0.05) is None
-assert sb.hit_relative("BUY", 0.01, 0.03) == 0    # up but less than SPY
-assert sb.hit_relative("BUY", 0.05, 0.03) == 1
-hr = sb.hit_rate([1, 1, 0, None, 1])
-assert hr["rate"] == 75.0 and hr["n"] == 4
-print("PASS: hit rate — absolute, relative-to-bench, HOLD excluded, SELL inverted")
+# Returns
+def test_forward_returns_by_hand():
+    p = [dict(close=c, open=o) for c, o in ((100, 100), (101, 100.5), (103, 102), (99, 100), (110, 105), (108, 109))]
+    fr = sb.forward_returns(p, 0, horizons=[1, 5])
+    assert fr[1]["cc"] == pytest.approx(0.01, abs=1e-5) and fr[1]["no"] == pytest.approx(101 / 100.5 - 1, abs=1e-5)
+    assert fr[5]["cc"] == pytest.approx(0.08, abs=1e-5) and fr[5]["matured"]
+    edge = sb.forward_returns(p, 5, horizons=[1])
+    assert edge[1]["matured"] is False and edge[1]["cc"] is None          # not finished yet, not 0
 
-# 4. IC (perfect, reversed, random)
-scores = list(range(30))
-perfect = sb.rank_ic(scores, [x * 2 for x in scores])
-reversed_ic = sb.rank_ic(scores, [-x for x in scores])
-rng = np.random.default_rng(3)
-rnd = sb.rank_ic(scores, list(rng.normal(0, 1, 30)))
-assert perfect["ic"] > 0.99 and perfect["interpretation"] == "meaningful"
-assert reversed_ic["ic"] < -0.99 and reversed_ic["interpretation"] == "contrarian"
-assert abs(rnd["ic"]) < 0.45
-print(f"PASS: Rank IC — perfect={perfect['ic']}, reversed={reversed_ic['ic']}, random={rnd['ic']}")
 
-# across tickers
-xs = sb.cross_sectional_ic({
-    "d1": [(1, 0.1), (2, 0.2), (3, 0.3), (4, 0.4), (5, 0.5)],
-    "d2": [(5, 0.5), (4, 0.4), (3, 0.3), (2, 0.2), (1, 0.1)],
-})
-assert xs["ic"] > 0.99 and xs["n_dates"] == 2
-xs_thin = sb.cross_sectional_ic({"d1": [(1, 0.1), (2, 0.2)]})   # under 5 tickers gets skipped
-assert xs_thin["ic"] is None
-print(f"PASS: cross-sectional IC = {xs['ic']} over {xs['n_dates']} dates; thin date skipped")
+def test_hits():
+    assert [sb.hit_absolute(s, r) for s, r in (("BUY", 0.02), ("BUY", -0.02), ("SELL", -0.02), ("SELL", 0.02))] == [1, 0, 1, 0]
+    assert sb.hit_absolute("HOLD", 0.05) is None
+    assert sb.hit_relative("BUY", 0.01, 0.03) == 0 and sb.hit_relative("BUY", 0.05, 0.03) == 1
+    hr = sb.hit_rate([1, 1, 0, None, 1])
+    assert hr["rate"] == 75.0 and hr["n"] == 4 and hr["low"] < 75 < hr["high"]
+    assert sb.hit_rate([])["rate"] is None
+    assert sb.hit_rate([1], 20, 6)["n_effective"] == 1
 
-# 5. Database and routes
-import app as appmod
-from datetime import date, timedelta
-from analysis import replay_signals as _replay
 
-def make_recent_df(n, seed=11, with_raw=False, split_at=None, split=1.0):
-    rng = np.random.default_rng(seed)
-    closes = 50 + np.cumsum(np.abs(rng.normal(0.12, 0.7, n)))
-    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=n)
-    opens = np.r_[closes[0], closes[:-1]]
-    highs = np.maximum(opens, closes) * 1.01
-    lows = np.minimum(opens, closes) * 0.99
-    data = {"Open": opens, "High": highs, "Low": lows, "Close": closes, "Volume": np.full(n, 1e6)}
-    if with_raw:
-        raw = closes.copy()
-        if split_at is not None:
-            raw[:split_at] = closes[:split_at] * split
-        data["CloseRaw"] = raw
-    return pd.DataFrame(data, index=idx)
+# IC
+def test_ic_of_perfect_reversed_and_random():
+    x = list(range(30))
+    perfect, reverse = sb.rank_ic(x, [v * 2 for v in x]), sb.rank_ic(x, [-v for v in x])
+    assert perfect["ic"] > 0.99 and perfect["interpretation"] == "meaningful" and perfect["verdict"] == "positive"
+    assert reverse["ic"] < -0.99 and reverse["interpretation"] == "contrarian" and reverse["verdict"] == "negative"
+    rnd = sb.rank_ic(x, list(np.random.default_rng(3).normal(0, 1, 30)))
+    assert abs(rnd["ic"]) < 0.45 and rnd["verdict"] == "not_distinguishable" and rnd["interpretation"] == "noise"
 
-SYN = {"AAA": make_recent_df(420, seed=11, with_raw=True, split_at=405, split=4.0),
-       "BBB": make_recent_df(420, seed=12, with_raw=True),
-       "SPY": make_recent_df(420, seed=99, with_raw=True)}
-appmod._fetch_history_both = lambda symbol, period="2y": SYN.get(symbol.upper())
 
-client = appmod.app.test_client()
-with appmod.app.app_context():
-    appmod.SignalSnapshot.query.delete(); appmod.PricesDaily.query.delete()
-    appmod.WatchlistItem.query.delete(); appmod.AnalysisProfile.query.delete()
-    appmod.db.session.add(appmod.WatchlistItem(symbol="AAA", name="AAA"))
-    appmod.db.session.add(appmod.WatchlistItem(symbol="BBB", name="BBB"))
-    appmod.db.session.commit()
+def test_cross_sectional_ic():
+    up, down = [(i, i / 10) for i in range(1, 6)], [(i, i / 10) for i in range(5, 0, -1)]
+    xs = sb.cross_sectional_ic({"d1": up, "d2": down})
+    assert xs["ic"] > 0.99 and xs["n_dates"] == 2 and xs["verdict"] == "too_few"
+    assert sb.cross_sectional_ic({"d1": [(1, 0.1), (2, 0.2)]})["ic"] is None      # under 5 tickers gets skipped
+    assert sb.cross_sectional_ic({d: up for d in range(200)}, 20)["verdict"] == "positive"
 
-# Running it twice doesn't duplicate
-r1 = client.post("/api/scoreboard/backfill", json={"lookback_days": 180})
-assert r1.status_code == 200, r1.get_data(as_text=True)
-created1 = r1.get_json()["created"]
-assert created1 > 0
-with appmod.app.app_context():
-    count1 = appmod.SignalSnapshot.query.count()
-r2 = client.post("/api/scoreboard/backfill", json={"lookback_days": 180})
-with appmod.app.app_context():
-    count2 = appmod.SignalSnapshot.query.count()
-assert count1 == count2, f"backfill not idempotent: {count1} -> {count2}"
-print(f"PASS: backfill created {created1} snapshots; re-run idempotent ({count1} == {count2})")
 
-# Scoreboard
-r = client.get("/api/scoreboard?horizon=20&benchmark=spy")
-j = r.get_json()
-assert r.status_code == 200 and not j["empty"]
-assert "cross_sectional_ic" in j and "per_ticker" in j and "by_regime" in j and "by_type" in j
-assert all("n" in p for p in j["per_ticker"])           # every metric has a sample size
-print(f"PASS: /api/scoreboard shape — {len(j['per_ticker'])} tickers, xs-IC keys {list(j['cross_sectional_ic'].keys())}")
+def test_overlapping_returns_shrink_the_sample():
+    assert sb.effective_n(104, 20) == 5 and sb.effective_n(104, 1) == 104 and sb.effective_n(3, 20) == 1
+    x = list(range(60))
+    assert sb.rank_ic(x, x, 20)["verdict"] == "too_few"          # 3 separate months can't show anything
 
-# One ticker
-r = client.get("/api/scoreboard/AAA")
-assert r.status_code == 200 and len(r.get_json()["timeline"]) > 0
-print(f"PASS: /api/scoreboard/AAA timeline ({len(r.get_json()['timeline'])} rows)")
 
-# Time machine on a valid date
-as_of = (date.today() - timedelta(days=40)).isoformat()
-r = client.get(f"/api/timemachine/AAA?as_of={as_of}")
-tm = r.get_json()
-assert r.status_code == 200 and tm["analysis"] is not None
-assert "outcome" in tm and "availability" in tm and "price_disclosure" in tm and "context" in tm
-# Should match the saved signal
-recs = _replay("AAA", SYN["AAA"], appmod.DEFAULT_PROFILE, as_of=date.fromisoformat(tm["as_of"]))
-assert recs[0]["analysis"]["signal"] == tm["analysis"]["signal"]
-assert recs[0]["analysis"]["confidence"] == tm["analysis"]["confidence"]
-assert recs[0]["regime"] == tm["analysis"]["regime"]["label"]
-print(f"PASS: time-machine equals point-in-time snapshot (signal={tm['analysis']['signal']}, regime={tm['analysis']['regime']['label']})")
+@pytest.mark.parametrize("horizon", [5, 20])
+def test_random_scores_are_rarely_called_meaningful(horizon):
+    """It used to call about 70% of pure noise meaningful or contrarian"""
+    rng, wrong, trials = np.random.default_rng(1), 0, 150
+    for _ in range(trials):
+        days, names = 126 + horizon, 8
+        prices = np.exp(np.cumsum(rng.normal(0, 0.02, (days, names)), axis=0))
+        scores = np.cumsum(rng.normal(0, 1, (days, names)), axis=0) * 0.2 + rng.normal(0, 1, (days, names))
+        fwd = prices[horizon:] / prices[:-horizon] - 1
+        xs = sb.cross_sectional_ic({t: list(zip(scores[t], fwd[t])) for t in range(len(fwd))}, horizon)
+        wrong += xs["verdict"] in ("positive", "negative")
+    assert wrong / trials < 0.15
 
-# AAA had a 4:1 split
-assert tm["price_disclosure"]["corporate_action"] is True
-assert abs(tm["price_disclosure"]["adjusted"] - tm["price_disclosure"]["as_traded"]) > 1e-6
-print("PASS: split/dividend disclosure surfaced; adjusted != as-traded")
 
-# Has both returns and a verdict
-o = tm["outcome"]
-assert 20 in {int(k) for k in o["horizons"].keys()} or "20" in o["horizons"]
-assert "verdict" in o and len(o["verdict"]) > 10
-print(f"PASS: outcome panel — verdict: {o['verdict'][:60]}...")
+# Database and routes
+@pytest.fixture
+def filled(client):
+    for s in ("AAPL", "SPLT"):
+        client.post("/api/watchlist", json={"symbol": s})
+    r = client.post("/api/scoreboard/backfill", json={"lookback_days": 180})
+    assert r.status_code == 200 and r.json["created"] > 200
+    return client
 
-# Too early for MA200, should say so
-early = SYN["AAA"].index[20].date().isoformat()    # only about 20 bars before
-r = client.get(f"/api/timemachine/AAA?as_of={early}")
-te = r.get_json()
-assert r.status_code == 200
-unavail = [u["signal"] for u in te["availability"]["unavailable"]]
-assert te["availability"]["had_ma200"] is False
-assert any("MA200" in u for u in unavail)
-print(f"PASS: too-early date gated — unavailable: {unavail}")
 
-# Other dates
-assert isinstance(tm["context"], list)
-print(f"PASS: context dates present ({len(tm['context'])} other as-of outcomes)")
+def test_backfill_twice_adds_nothing(filled, app):
+    with app.app_context():
+        n = SignalSnapshot.query.count()
+    assert filled.post("/api/scoreboard/backfill", json={"lookback_days": 180}).json["created"] == 0
+    with app.app_context():
+        assert SignalSnapshot.query.count() == n
+        # Every signal had a full year behind it, so they all come from the same engine
+        assert SignalSnapshot.query.filter_by(had_ma200=False).count() == 0
 
-# Unknown ticker gives 404
-appmod._fetch_history_both = lambda symbol, period="2y": SYN.get(symbol.upper())
-r = client.get("/api/timemachine/ZZZNOPE?as_of=2024-01-01")
-assert r.status_code == 404
-print("PASS: unknown symbol -> 404")
 
-# Empty scoreboard
-with appmod.app.app_context():
-    appmod.SignalSnapshot.query.delete(); appmod.db.session.commit()
-r = client.get("/api/scoreboard")
-assert r.status_code == 200 and r.get_json().get("empty") is True
-print("PASS: empty scoreboard returns empty:true")
+def test_scoreboard(filled):
+    j = filled.get("/api/scoreboard?horizon=20&benchmark=spy").json
+    assert not j["empty"] and {"cross_sectional_ic", "per_ticker", "by_regime", "by_type"} <= set(j)
+    assert all("n" in p for p in j["per_ticker"])
+    for h in ("1", "5", "10", "20"):
+        assert {"n_effective", "ic_low", "ic_high", "verdict"} <= set(j["cross_sectional_ic"][h])
+    assert len(filled.get("/api/scoreboard/AAPL").json["timeline"]) > 0
+    assert filled.get("/api/scoreboard?horizon=foo").status_code == 400
 
-# clean up
-with appmod.app.app_context():
-    appmod.SignalSnapshot.query.delete(); appmod.PricesDaily.query.delete()
-    appmod.WatchlistItem.query.delete(); appmod.db.session.commit()
 
-print("\nAll scoreboard + time-machine tests passed.")
+def test_scoreboard_empty(client):
+    assert client.get("/api/scoreboard").json["empty"] is True
+
+
+def test_time_machine_matches_the_saved_signal(filled, app):
+    day = (date.today() - timedelta(days=60)).isoformat()
+    tm = filled.get(f"/api/timemachine/AAPL?as_of={day}").json
+    assert {"outcome", "availability", "price_disclosure", "context"} <= set(tm)
+    saved = next(s for s in filled.get("/api/scoreboard/AAPL").json["timeline"] if s["snapshot_date"] == tm["as_of"])
+    a = tm["analysis"]
+    assert (saved["signal"], saved["confidence"], saved["regime"]) == (a["signal"], a["confidence"], a["regime"]["label"])
+    assert "20" in tm["outcome"]["horizons"] and len(tm["outcome"]["verdict"]) > 10
+    assert isinstance(tm["context"], list)
+
+
+def test_time_machine_has_an_outcome_for_dates_older_than_the_saved_prices(filled):
+    day = (date.today() - timedelta(days=900)).isoformat()
+    tm = filled.get(f"/api/timemachine/AAPL?as_of={day}").json
+    assert tm["outcome"]["horizons"]["20"]["cc"] is not None and tm["outcome"]["horizons"]["20"]["spy_cc"] is not None
+
+
+def test_time_machine_edges(client):
+    early = market.daily("NEWCO").index[24].date().isoformat()
+    tm = client.get(f"/api/timemachine/NEWCO?as_of={early}").json
+    assert tm["availability"]["had_ma200"] is False
+    assert any("MA200" in u["signal"] for u in tm["availability"]["unavailable"])
+    assert client.get("/api/timemachine/ZZZNOPE?as_of=2024-01-01").status_code == 404
+    assert client.get("/api/timemachine/AAPL").status_code == 400
+    assert client.get("/api/timemachine/AAPL?as_of=foo").status_code == 400
+    assert client.get("/api/timemachine/AAPL?as_of=1950-01-01").json["analysis"] is None
+
+
+def test_price_disclosure():
+    assert snap._price_disclosure({"price_close_adj": 25, "price_close_raw": 100})["corporate_action"] is True
+    assert snap._price_disclosure({"price_close_adj": 99.9, "price_close_raw": 100})["corporate_action"] is False
+
+
+def test_saved_prices_are_rescaled_after_a_split(ctx):
+    old = bars([100.0] * 300)
+    snap.upsert_prices("X", old)
+    after = bars([100.0] * 300) / 4                   # everything restated for a 4:1 split
+    snap.upsert_prices("X", after.tail(50))
+    assert {round(p["close"], 6) for p in snap.prices_list("X")} == {25.0}
+    assert PricesDaily.query.count() == 300
+
+
+def test_unfinished_day_is_not_saved(monkeypatch):
+    from datetime import datetime
+
+    from pgstock import history
+    h = bars([1, 2, 3], end="2026-12-21")
+    monkeypatch.setattr(market, "now_et", lambda: datetime(2026, 12, 21, 11, 0, tzinfo=market.NY))
+    assert len(history.finished(h)) == 2
+    monkeypatch.setattr(market, "now_et", lambda: datetime(2026, 12, 21, 16, 30, tzinfo=market.NY))
+    assert len(history.finished(h)) == 3

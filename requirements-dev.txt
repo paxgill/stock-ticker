@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest ~= 9.0
+ruff ~= 0.17
+# Only for tests/ui, which also need Chrome
+playwright ~= 1.55

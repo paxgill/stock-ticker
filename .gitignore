@@ -2,7 +2,11 @@ node_modules/
 __pycache__/
 *.pyc
 *.pyo
-data/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+/data/
 *.db
 *.sqlite
 .env

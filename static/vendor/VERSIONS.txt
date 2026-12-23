@@ -1,0 +1,9 @@
+Files here are unmodified copies from npm. Licences are next to them.
+
+plotly/plotly-finance.min.js   plotly.js-finance-dist-min 4.3.1             MIT
+fonts/besley-*                 @fontsource-variable/besley 5.3.1            SIL OFL 1.1
+fonts/libre-franklin-*         @fontsource-variable/libre-franklin 5.3.1    SIL OFL 1.1
+fonts/jetbrains-mono-*         @fontsource-variable/jetbrains-mono 5.3.1    SIL OFL 1.1
+
+The finance bundle has the candlestick, bar and scatter charts the app uses. The sector tiles, the
+correlation table and the payoff charts are plain HTML and SVG.

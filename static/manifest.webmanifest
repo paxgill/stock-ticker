@@ -2,11 +2,17 @@
   "name": "PG Stock Analysis",
   "short_name": "PG Stock",
   "description": "Self-hosted stock watchlist and rule-based signal terminal.",
+  "id": "/",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#101319",
-  "theme_color": "#E8A33D",
+  "background_color": "#0D1420",
+  "theme_color": "#0D1420",
   "icons": [
     { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Signals", "url": "/#signals" },
+    { "name": "Portfolio", "url": "/#portfolio" }
   ]
 }

@@ -1,76 +1,103 @@
-import os, sys
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
-import pandas as pd
-from analysis import analyze_ticker, detect_regime, PRESETS, preset_to_profile, DEFAULT_PROFILE
+import pytest
+from helpers import bars, wavy
 
-def make_hist(closes, vol=1_000_000):
-    closes = pd.Series(closes, dtype=float)
-    idx = pd.date_range("2023-01-02", periods=len(closes), freq="B")
-    opens = closes.shift(1).fillna(closes.iloc[0])
-    highs = pd.concat([opens, closes], axis=1).max(axis=1) * 1.008
-    lows = pd.concat([opens, closes], axis=1).min(axis=1) * 0.992
-    return pd.DataFrame({"Open": opens.values, "High": highs.values,
-                         "Low": lows.values, "Close": closes.values,
-                         "Volume": np.full(len(closes), float(vol))}, index=idx)
-
-rng = np.random.default_rng(42)
-
-# Uptrend
-up = 50 + np.cumsum(np.abs(rng.normal(0.25, 0.15, 300)))
-h_up = make_hist(up)
-reg = detect_regime(h_up)
-print(f"Uptrend regime: {reg['label']}  ADX={reg['adx']} dir={reg['direction']}")
-res = analyze_ticker("UP", h_up, DEFAULT_PROFILE)
-print(f"  signal={res['signal']} conf={res['confidence']} weighted={res['weighted_score']}")
-print(f"  families agreeing={res['confirmations']['families_agreeing']} stop={res['suggested_stop']['price'] if res['suggested_stop'] else None}")
-assert reg["trending"], "clean uptrend should be trending"
-assert reg["direction"] == "up"
-assert res["signal"] in ("BUY", "HOLD")
-assert res["suggested_stop"]["side"] == "long"
-
-# Ranging
-rangey = 100 + rng.normal(0, 1.0, 300)
-h_rg = make_hist(rangey)
-reg = detect_regime(h_rg)
-print(f"Range regime: {reg['label']}  ADX={reg['adx']}")
-res = analyze_ticker("RG", h_rg, DEFAULT_PROFILE)
-print(f"  signal={res['signal']} conf={res['confidence']} osc_mult={reg['family_mult']['oscillator']}")
-assert not reg["trending"], "oscillating series should be ranging"
-assert reg["family_mult"]["oscillator"] >= 1.0, "ranging boosts oscillator weight"
-
-# Downtrend, BUY should turn into HOLD
-dn = 150 - np.cumsum(np.abs(rng.normal(0.25, 0.15, 300)))
-h_dn = make_hist(dn)
-reg = detect_regime(h_dn)
-res = analyze_ticker("DN", h_dn, DEFAULT_PROFILE)
-print(f"Downtrend regime: {reg['label']} dir={reg['direction']} signal={res['signal']}")
-assert reg["direction"] == "down"
-assert res["signal"] != "BUY", "BUY must be gated against a down-trending regime"
-
-# Whipsaw, no confident BUY from one family
-whip = 100 + np.cumsum(rng.normal(0, 1.2, 300))
-h_wp = make_hist(whip)
-res = analyze_ticker("WP", h_wp, DEFAULT_PROFILE)
-print(f"Whipsaw: signal={res['signal']} conf={res['confidence']} capped={res['confirmations']['capped_to_hold']}")
+from pgstock.narratives import generate_market_summary, generate_trade_description
+from pgstock.presets import DEFAULT_PROFILE, PRESETS, STRATEGY_PRESETS, preset_to_profile
+from pgstock.signals import analyze_ticker, detect_regime, replay_signals
 
 
-# Preset weights add up to 1
-for k, p in PRESETS.items():
-    s = p["ma_weight"] + p["momentum_weight"] + p["volume_weight"] + p["rsi_weight"]
-    assert abs(s - 1.0) < 0.001, f"preset {k} weights sum {s}"
-    prof = preset_to_profile(k)
-    assert prof["preset_key"] == k
-print(f"PASS: all {len(PRESETS)} presets have valid weights summing to 1.0")
+def steps(seed=42, n=300):
+    return np.cumsum(np.abs(np.random.default_rng(seed).normal(0.25, 0.15, n)))
 
-# Keys the UI needs
-for key in ("symbol", "signal", "confidence", "reasoning", "signals", "price", "thresholds", "rvol", "rvol_tier"):
-    assert key in res, f"missing UI key {key}"
-assert all("direction" in s and "name" in s and "reason" in s for s in res["signals"])
-print("PASS: backward-compatible UI keys present")
 
-# Disclaimer
-assert "advice" in res["disclaimer"].lower()
-print("PASS: disclaimer attached")
+UPTREND, DOWNTREND = bars(50 + steps()), bars(150 - steps())
 
-print("\nAll engine tests passed.")
+
+def test_uptrend():
+    regime = detect_regime(UPTREND)
+    assert regime["trending"] and regime["direction"] == "up"
+    a = analyze_ticker("UP", UPTREND, DEFAULT_PROFILE)
+    assert a["signal"] in ("BUY", "HOLD")
+    assert a["suggested_stop"]["side"] == "long"
+
+
+def test_range():
+    flat = bars(100 + np.random.default_rng(42).normal(0, 1.0, 300))
+    regime = detect_regime(flat)
+    assert not regime["trending"]
+    assert regime["family_mult"]["oscillator"] >= 1.0
+
+
+def test_no_buy_against_a_downtrend():
+    assert detect_regime(DOWNTREND)["direction"] == "down"
+    assert analyze_ticker("DN", DOWNTREND, DEFAULT_PROFILE)["signal"] != "BUY"
+
+
+def test_buy_or_sell_needs_two_families():
+    for seed in range(12):
+        a = analyze_ticker("W", bars(100 + np.cumsum(np.random.default_rng(seed).normal(0, 1.2, 300))), DEFAULT_PROFILE)
+        if a["signal"] != "HOLD":
+            assert a["confirmations"]["families_agreeing"] >= 2
+
+
+def test_result_has_what_the_page_needs():
+    a = analyze_ticker("UP", UPTREND, DEFAULT_PROFILE)
+    assert {"symbol", "signal", "confidence", "reasoning", "signals", "price", "thresholds", "rvol", "rvol_tier"} <= set(a)
+    assert all({"direction", "name", "reason"} <= set(s) for s in a["signals"])
+    assert "advice" in a["disclaimer"].lower()
+
+
+@pytest.mark.parametrize("key", PRESETS)
+def test_preset_weights(key):
+    p = preset_to_profile(key)
+    assert p["ma_weight"] + p["momentum_weight"] + p["volume_weight"] + p["rsi_weight"] == pytest.approx(1)
+    assert p["preset_key"] == key
+
+
+def test_same_answer_however_much_history_is_loaded():
+    # The live signal used 1 year and the backtest 3, so they scored differently
+    long = bars(wavy())
+    assert analyze_ticker("X", long, DEFAULT_PROFILE) == analyze_ticker("X", long.tail(300), DEFAULT_PROFILE)
+    assert analyze_ticker("X", long, DEFAULT_PROFILE) == replay_signals("X", long, DEFAULT_PROFILE)[-1]["analysis"]
+
+
+# Presets do what their text says
+def test_mean_reversion_preset_uses_rsi2_and_the_200_day_gate():
+    profile = preset_to_profile("mean_reversion_rsi2")
+    dip = np.r_[np.linspace(100, 200, 296), 197, 193, 189, 184]
+    a = analyze_ticker("X", bars(dip), profile)
+    rsi = next(s for s in a["signals"] if s["name"] == "RSI")
+    assert "RSI(2)" in rsi["reason"] and rsi["rsi"] < 10
+    for seed in range(40):
+        c = 100 + np.cumsum(np.random.default_rng(seed).normal(-0.05, 1.5, 300))
+        a = analyze_ticker("X", bars(np.maximum(c, 5)), profile)
+        if a["price"] <= np.mean(np.maximum(c, 5)[-200:]):
+            assert a["signal"] != "BUY"
+
+
+def test_presets_make_no_performance_claims():
+    assert {p["expected_return"] for p in STRATEGY_PRESETS} == {"Not tested"}
+    assert "Requires a fundamental screen" not in PRESETS["quality_value"]["believes"]
+    assert "penalize" not in PRESETS["low_vol_income"]["believes"]
+
+
+# Descriptions
+def test_description_only_quotes_the_engine():
+    for hist in (UPTREND, DOWNTREND, bars(wavy())):
+        a = analyze_ticker("X", hist, DEFAULT_PROFILE)
+        text = generate_trade_description(a)
+        assert "oversold territory" not in text and "overbought territory" not in text
+        assert any(s["reason"].rstrip(".") in text for s in a["signals"])
+
+
+def test_low_score_sell_is_strong():
+    a = {"symbol": "X", "signal": "SELL", "confidence": 12, "thresholds": {"buy": 65, "sell": 35}}
+    assert "strong SELL" in generate_trade_description(a)
+    assert "borderline SELL" in generate_trade_description({**a, "confidence": 34})
+
+
+def test_market_summary_says_only_what_the_numbers_say():
+    text = generate_market_summary({"^GSPC": {"pct": 0.8, "date": "2026-01-09"}, "^DJI": {"pct": -0.5, "date": "2026-01-09"}})
+    assert text.startswith("On Friday, January 9") and "mixed" in text
+    assert "unavailable" in generate_market_summary({})

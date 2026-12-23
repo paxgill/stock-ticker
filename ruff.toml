@@ -1,0 +1,9 @@
+line-length = 130
+extend-exclude = ["tests/ui"]
+target-version = "py312"
+[lint]
+select = ["E", "F", "B", "W", "I"]
+# Short lambdas and one-letter names are fine here
+ignore = ["E501", "E731", "E741", "B023", "B904", "B905", "E702"]
+[lint.per-file-ignores]
+"tests/*" = ["E402", "B018"]

@@ -1,46 +1,44 @@
 {
-  "name": "terminal-stock-dashboard",
-  "version": "2.0.0",
-  "description": "Bloomberg-inspired stock dashboard with trade suggestions and portfolio tracking",
+  "name": "pg-stock-analysis",
+  "version": "3.0.0",
+  "description": "Stock watchlist that shows the math behind every signal",
   "main": "electron/main.js",
   "scripts": {
     "electron": "electron .",
-    "electron:dev": "electron . --dev",
+    "electron:dev": "electron .",
+    "test": "node --test electron/backend.test.js",
     "pack": "electron-builder --dir",
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux",
     "flask": "python app.py"
   },
   "build": {
     "appId": "com.terminal.stockdashboard",
-    "productName": "TERMINAL",
+    "productName": "PG Stock Analysis",
     "directories": {
       "output": "dist"
     },
     "files": [
+      "package.json",
       "electron/**/*",
-      "static/**/*",
-      "app.py",
-      "models.py",
-      "analysis.py",
-      "requirements.txt",
-      "data/"
+      "!electron/**/*.test.js"
     ],
     "extraResources": [
       {
         "from": ".",
-        "to": ".",
+        "to": "backend",
         "filter": [
           "app.py",
-          "models.py",
-          "analysis.py",
-          "requirements.txt"
+          "requirements.txt",
+          "LICENSE",
+          "pgstock/**/*.py",
+          "static/**/*"
         ]
       }
     ],
     "mac": {
       "category": "public.app-category.finance",
-      "icon": "electron/assets/icon.icns",
       "target": [
         {
           "target": "dmg",
@@ -52,7 +50,6 @@
       ]
     },
     "win": {
-      "icon": "electron/assets/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -60,6 +57,13 @@
             "x64"
           ]
         }
+      ]
+    },
+    "icon": "electron/assets/icon.png",
+    "linux": {
+      "category": "Office",
+      "target": [
+        "AppImage"
       ]
     }
   },
@@ -70,10 +74,10 @@
     "flask",
     "dashboard"
   ],
-  "author": "TERMINAL",
+  "author": "PG Stock Analysis",
   "license": "MIT",
   "devDependencies": {
-    "electron": "^42.0.1",
-    "electron-builder": "^26.8.1"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   }
 }
