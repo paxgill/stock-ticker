@@ -16,6 +16,7 @@ const PATHS = {
   rewind: '<path d="M4 12a8 8 0 102.5-5.8L4 8.5"/><path d="M4 3v5.5h5.5M12 8v4l3 2"/>',
   note: '<path d="M5 3h10l4 4v14H5z"/><path d="M8 11h8M8 15h6"/>',
   edit: '<path d="M4 20l1-5L16 4l4 4L9 19z"/>',
+  minus: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
   close: '<path d="M5 5l14 14M19 5L5 19"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   watch: '<path d="M4 6h16M4 12h16M4 18h10"/>',

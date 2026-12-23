@@ -307,7 +307,8 @@ def test_quiz_does_not_steal_keys_afterwards(seeded, open_page):
 def test_chart_dialog(seeded, open_page, width):
     page = open_page(seeded.url, width=width)
     page.wait_for_selector("[data-card=AAPL] .live")
-    opener = page.locator("[data-card=AAPL] [data-click=chart].btn-icon")
+    # A phone shows a list, where the whole line opens the chart
+    opener = page.locator("[data-card=AAPL] [data-click=chart]" + ("" if width < 500 else ".btn-icon"))
     opener.click()
     page.wait_for_selector("#plotly-chart .main-svg")
     if width < 500:

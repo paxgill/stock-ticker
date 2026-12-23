@@ -14,38 +14,73 @@ export function refreshQuotes({ quiet = false } = {}) {
 }
 const wanted = () => [...new Set([...S.watchlist, ...S.portfolio].map((t) => t.symbol))];
 
+const asOf = (list) => Date.now() - Math.max(0, ...list.map((q) => q.age_s || 0)) * 1000;
+
+// The last prices the server saved, to have something on screen while new ones are on their way.
+// The status line gives their age, and they stay grey if they're old.
+export async function loadSaved() {
+  const saved = await api.get('/api/quote/saved'), list = Object.values(saved);
+  if (!list.length || S.lastQuotes) return;
+  Object.assign(S, { quotes: saved, saved: true, lastQuotes: asOf(list) });
+}
+
 async function run(quiet) {
+  let mine = null;
   emit('refreshing', true);
   const before = Object.fromEntries(Object.entries(S.quotes).map(([k, q]) => [k, q?.price]));
   try {
     const symbols = wanted();
     const asked = symbols.filter(validSymbol);
+    if (asked.some((s) => !S.quotes[s]?.price) || (S.saved && Date.now() - S.lastQuotes > every())) firstPrices(asked, (mine = {}));
     const data = asked.length ? await api.post('/api/quote', { tickers: asked }) : {};
     symbols.filter((s) => !validSymbol(s)).forEach((s) => { data[s] = { error: 'This is not a valid ticker. Remove it and add it again.' }; });
-    S.quotes = data;
-    S.quoteError = null;
+    if (mine) mine.done = true;
+    Object.assign(S, { quotes: data, quoteError: null, first: {}, firstAt: null });
     const good = Object.values(data).filter((q) => q && !q.error);
-    if (good.length && !good.every((q) => q.stale)) S.lastQuotes = Date.now();
+    S.saved = false;
+    if (good.length && !good.every((q) => q.stale)) S.lastQuotes = asOf(good.filter((q) => !q.stale));
     window.electronAPI?.sendQuotes?.(data);
     emit('quotes');
     pulse(before);
     checkAlerts();
     loadStatus(good.length < symbols.length || good.some((q) => q.stale));
-    loadDetails();
+    details = loadDetails();
   } catch (e) {
+    if (mine) mine.done = true;
+    Object.assign(S, { first: {}, firstAt: null });
     S.quoteError = e;
+    S.saved = false;
     if (e.code === 'rate_limited' || e.code === 'provider_down') S.provider = { ...S.provider, provider: e.code === 'rate_limited' ? 'rate_limited' : 'down', message: e.message };
     emit('quotes');
     if (!quiet && e.code !== 'auth_required') toast(e.message, 'error');
   } finally { emit('refreshing', false); emit('rail'); }
 }
 
+// The whole quotes need each stock's history, one Yahoo request each. All the prices fit in one or
+// two, so they go on screen first. run.done means the real thing won.
+async function firstPrices(symbols, run) {
+  try {
+    const got = await api.post('/api/quote/first', { tickers: symbols }), list = Object.values(got);
+    if (run.done || !list.length) return;
+    Object.assign(S, { first: got, firstAt: asOf(list) });
+    emit('first');
+    emit('rail');
+  } catch { /* the whole quotes are on their way */ }
+}
+
+let details = null;
+export const settled = () => details;      // done with everything the dashboard asks for
 async function loadDetails() {
+  const signals = loadSignals();
   try {
     S.details = await api.post('/api/ticker-details', { tickers: S.watchlist.map((t) => t.symbol).filter(validSymbol) });
     emit('details');
   } catch { /* extras, the page works without them */ }
-  // Signal badges on the dashboard. Loaded last because they need a year of prices for each ticker.
+  await signals;
+}
+
+// Signal badges on the dashboard, from the prices the refresh just fetched
+async function loadSignals() {
   if (suggestionsFresh() || S.provider?.provider !== 'ok') return;
   try {
     const had = S.suggestions, key = listKey(), r = await api.get('/api/suggestions');
@@ -77,7 +112,8 @@ function pulse(before) {
 
 // Countdown. Goes by the clock, because browsers slow timers down in background tabs.
 let due = 0, timer = null;
-const again = () => { due = Date.now() + (Number(S.preferences.interval) || 300) * 1000; };
+const every = () => (Number(S.preferences.interval) || 300) * 1000;
+const again = () => { due = Date.now() + every(); };
 export function startAutoRefresh() {
   clearInterval(timer);
   if (!S.watchlist.length) { emit('countdown', ''); return; }

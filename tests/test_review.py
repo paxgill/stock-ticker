@@ -1,6 +1,6 @@
 """Bugs found in review, one test each"""
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import fake_yahoo
 import numpy as np
@@ -248,3 +248,22 @@ def test_hold_stop_is_below_the_price():
 def test_dates_outside_reason():
     with pytest.raises(validate.ApiError):
         validate.day("0001-01-01")
+
+
+def test_a_price_from_before_the_close_is_not_saved_as_the_close(ctx, monkeypatch):
+    """Prices fetched at 15:50 were still in memory at 16:06, when the day counts as finished"""
+    b = market.daily("KO", "2y", 0)
+    closes, asked = market.about(b).closes, []
+    now = datetime.fromtimestamp(closes + 360, market.NY)
+    monkeypatch.setattr(market, "now_et", lambda: now)
+    ages = [960, 0]                                                 # fetched ten minutes before the bell, then just now
+
+    def fetch(symbols, span="2y", max_age=300, wait=25):
+        asked.append(max_age)
+        at = datetime.now(timezone.utc) - timedelta(seconds=ages[min(len(asked), 2) - 1])
+        return {s: market.Result(b, at) for s in symbols}
+    monkeypatch.setattr(market, "daily_many", fetch)
+    assert history.closed_bars(["KO"])["KO"].index[-1] == b.index[-1]
+    assert len(asked) == 2 and asked[1] <= 60
+    ages[1] = ages[0]                                               # Yahoo is down, so the old ones come back
+    assert history.closed_bars(["KO"])["KO"].index[-1] == b.index[-2]

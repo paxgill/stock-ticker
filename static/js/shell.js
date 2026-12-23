@@ -2,9 +2,10 @@
 import { $, $$, html, on, render } from './core/dom.js';
 import { S, listen } from './core/state.js';
 import { ago, arrow, marketSession, nyClock, signedPct, tone } from './core/format.js';
-import { icon } from './core/ui.js';
+import { failed, icon, loading } from './core/ui.js';
 import { retheme } from './core/charts.js';
 import { hide as hideTerm } from './core/glossary.js';
+import { rest } from './core/later.js';
 
 // Order matters: position + 1 is the keyboard shortcut
 export const VIEWS = [
@@ -97,14 +98,22 @@ export function show(key, { push = true } = {}) {
   render('#subnav', mates.length > 1 ? html`<div class="seg seg-wide" role="group" aria-label="Pages in this section">${mates.map((m) => html`<button type="button" data-click="openView" data-view="${m.key}" aria-pressed="${m.key === key ? 'true' : 'false'}">${m.name}</button>`)}</div>` : html``);
   $('#subnav').hidden = mates.length < 2;
   document.title = `${v.name} | PG Stock Analysis`;
-  mounted[key]?.show?.($(`#view-${key}`));
+  if (mounted[key]) mounted[key].show($(`#view-${key}`)); else open(key);
   if (changed) window.scrollTo(0, 0);
+}
+// Its code is still on the way
+async function open(key) {
+  const el = $(`#view-${key}`);
+  render(el, loading('Opening'));
+  try { await rest(); } catch { if (S.view === key) render(el, failed({ message: 'This page could not be loaded. Check that the app is running.' }, 'retryView', { arg: key })); return; }
+  if (S.view === key && el.isConnected) mounted[key].show(el);
 }
 export const redraw = (key) => { if (S.view === key) mounted[key]?.show?.($(`#view-${key}`)); };
 
 on('click', {
   openGroup: (el) => show(lastInGroup[el.dataset.group] || inGroup(el.dataset.group)[0].key),
   openView: (el) => show(el.dataset.view),
+  retryView: (el) => show(el.dataset.arg, { push: false }),
   toggleTheme: () => toggleTheme(),
 });
 
@@ -132,12 +141,13 @@ export function updateRail() {
   set('rail-session', ses.label);
   set('rail-clock', `${nyClock()} New York`);
   set('rail-profile', S.activeProfile ? `Profile: ${S.activeProfile.name}` : 'No profile');
-  const every = Number(S.preferences.interval || 300);
+  const every = Number(S.preferences.interval || 300), old = S.lastQuotes && Date.now() - S.lastQuotes > every * 1000;
+  if (S.firstAt) { document.documentElement.dataset.fresh = 'fresh'; set('rail-refresh', `Prices ${ago(S.firstAt)}, loading the rest`); return; }
   const age = S.lastQuotes ? (Date.now() - S.lastQuotes) / 1000 : null;
   const quotesStale = Object.values(S.quotes).some((q) => q?.stale);
   // Live figures glow when new, fade as they age and go grey when stale
   document.documentElement.dataset.fresh = quotesStale || (age !== null && age > every + 30) ? 'stale' : age !== null && age < 45 ? 'fresh' : 'aging';
-  set('rail-refresh', !S.watchlist.length ? '' : quotesStale ? 'Showing saved prices' : age === null ? (S.provider?.provider && S.provider.provider !== 'ok' ? 'No prices yet' : 'Getting prices') : `Prices ${ago(S.lastQuotes)}`);
+  set('rail-refresh', !S.watchlist.length ? '' : quotesStale && !S.saved ? 'Showing saved prices' : age === null ? (S.provider?.provider && S.provider.provider !== 'ok' ? 'No prices yet' : 'Getting prices') : `Prices ${ago(S.lastQuotes)}${S.saved && old ? ', updating' : ''}`);
   const p = S.provider?.provider;
   set('rail-provider', p === 'rate_limited' ? 'Yahoo is limiting requests' : p === 'down' ? 'Price provider down' : '');
 }

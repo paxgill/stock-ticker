@@ -9,6 +9,8 @@ from .models import AnalysisProfile, PricesDaily, SignalSnapshot, WatchlistItem,
 from .presets import DEFAULT_PROFILE, preset_to_profile
 from .signals import replay_signals
 
+SETTLED = 300             # seconds after the bell until the closing price is final
+
 
 def active_profile() -> dict:
     p = AnalysisProfile.query.filter_by(is_active=True).first()
@@ -33,15 +35,28 @@ def finished(bars):
     """Drops bars that aren't final: today's until the close, and tomorrow's, which Asian markets
     and crypto already have in the evening.
     """
-    now = market.now_et()
+    now, a = market.now_et(), market.about(bars)
+    if a.day == bars.index[-1].date() and a.closes:          # knows about half days and other countries
+        return bars if now.timestamp() >= a.closes + SETTLED else bars[:-1]
     last = now.date() if (now.hour, now.minute) >= (16, 5) else now.date() - timedelta(days=1)
     return bars[bars.index.date <= last]
 
 
 def closed_bars(symbols, span="2y", max_age=1800) -> dict:
     """{symbol: daily bars with final closes}"""
-    got = {s: finished(r.value) for s, r in market.daily_many(symbols, span, max_age).items()}
+    got = market.daily_many(symbols, span, max_age)
+    early = [s for s, r in got.items() if _too_early(r)]
+    if early:                    # from before the bell, and it has rung since
+        got.update(market.daily_many(early, span, max_age=30))
+    # If Yahoo didn't answer the second time, that last price isn't the close
+    got = {s: r.value[:-1] if _too_early(r) else finished(r.value) for s, r in got.items()}
     return {s: b for s, b in got.items() if len(b)}
+
+
+def _too_early(r) -> bool:
+    """True if today's session is over by now, but wasn't when these bars were fetched"""
+    a, now = market.about(r.value), market.now_et().timestamp()
+    return a.day == r.value.index[-1].date() and now - r.age < a.closes + SETTLED <= now
 
 
 def refresh_prices(symbols):
@@ -66,16 +81,18 @@ def capture_live_snapshots() -> int:
     bars = closed_bars(symbols, max_age=300)
     written = 0
     for s, df in bars.items():
-        if df.index[-1].date() != today:
+        # Crypto's day ends at midnight UTC, so its last finished one can be yesterday
+        day = df.index[-1].date()
+        if day != today and not (market.about(df).kind == "CRYPTOCURRENCY" and (today - day).days == 1):
             continue
         snap.upsert_prices(s, df)
-        rec = next(iter(replay_signals(s, df, profile, as_of=today)), None)
+        rec = next(iter(replay_signals(s, df, profile, as_of=day)), None)
         if not rec or rec["analysis"] is None:
             continue
-        if SignalSnapshot.query.filter_by(symbol=s, snapshot_date=today, profile_key=pkey).first():
+        if SignalSnapshot.query.filter_by(symbol=s, snapshot_date=day, profile_key=pkey).first():
             continue
         db.session.add(SignalSnapshot(
-            symbol=s, snapshot_date=today, signal=rec["signal"], confidence=rec["confidence"],
+            symbol=s, snapshot_date=day, signal=rec["signal"], confidence=rec["confidence"],
             signed_score=rec["signed_score"], regime=rec["regime"], price_close_adj=rec["price_close_adj"],
             price_close_raw=rec["price_close_raw"], price_next_open_adj=None, had_ma200=rec["had_ma200"],
             profile_id=pid, preset_key=preset, profile_key=pkey, source="live", matured_through=0))

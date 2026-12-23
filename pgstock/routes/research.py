@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 from flask import Blueprint, Response, jsonify, request
 
-from .. import market, validate
+from .. import evidence, market, validate
 from .. import scoreboard as sb
 from .. import snapshots as snap
 from ..backtest import run_backtest
@@ -11,7 +11,8 @@ from ..basket import run_basket
 from ..history import active_profile, benchmark_prices, closed_bars, refresh_prices, resolve_profile
 from ..models import SignalSnapshot, WatchlistItem, db
 from ..narratives import generate_trade_description
-from ..signals import DISCLAIMER, analyze_ticker
+from ..presets import DEFAULT_PROFILE
+from ..signals import DISCLAIMER, analyze_many
 from ..validate import ApiError
 from .journal import csv_response
 from .market import no_data
@@ -22,19 +23,33 @@ bp = Blueprint("research", __name__)
 def watchlist_signals(items) -> list:
     """The engine's result for each ticker, BUY first, then HOLD, then SELL"""
     profile = active_profile()
+    tested = all(profile.get(k) == v for k, v in DEFAULT_PROFILE.items() if k not in ("horizon", "max_trades_per_day")) \
+        and not profile.get("preset_key")
     got = market.daily_many([i.symbol for i in items], "2y")
     out = []
-    for item in items:
-        r = got.get(item.symbol)
-        a = analyze_ticker(item.symbol, r.value, profile) if r else None
+    items = [i for i in items if i.symbol in got]
+    for item, a in zip(items, analyze_many([(i.symbol, market.full_day(got[i.symbol].value, got[i.symbol].fetched_at))
+                                            for i in items], profile)):
         if a:
+            r, cur = got[item.symbol], market.about(got[item.symbol].value).currency
+            if cur != "USD":
+                for s in a["signals"]:
+                    s["reason"] = s["reason"].replace("$", "")
             a.update(name=item.name, tier=item.tier, description=generate_trade_description(a), stale=r.stale,
-                     as_of=r.value.index[-1].date().isoformat())
+                     currency=cur, past=evidence.after(a["confidence"]) if tested else None, as_of=r.value.index[-1].date().isoformat())
+            if market.session_share(r.value, r.fetched_at) < 1 and market.about(r.value).kind != "CRYPTOCURRENCY":
+                a["description"] += " The day isn't over, so today's volume is scaled up to a full day."
             out.append(a)
     order = {"BUY": 0, "HOLD": 1, "SELL": 2}
     # Within SELL the lowest score is the strongest, so it goes first
     out.sort(key=lambda a: (order[a["signal"]], a["confidence"] if a["signal"] == "SELL" else -a["confidence"]))
     return out
+
+
+@bp.get("/api/evidence")
+def signal_evidence():
+    """How the default settings did in a long test, by score"""
+    return jsonify(evidence.table())
 
 
 @bp.get("/api/suggestions")

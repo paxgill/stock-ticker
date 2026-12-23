@@ -31,7 +31,7 @@ function draw() {
   render('#corr-plot', html`${hi && t.length > 2 ? html`<p class="verdict">${hi.a} and ${hi.b} move together the most (${dec(hi.v)}). ${lo.a} and ${lo.b} the least (${dec(lo.v)}).</p>` : ''}
     <p class="legend-line"><span class="ramp"><span>−1, opposite</span><i></i><span>+1, together</span></span><span>Near 0 means little link.</span></p>
     <div class="scroll-x" tabindex="0" role="region" aria-label="Correlation table"><table class="matrix" style="min-width:${72 + t.length * 54}px"><thead><tr><td></td>${t.map((s) => html`<th scope="col">${s}</th>`)}</tr></thead><tbody>${t.map((a, i) => html`<tr><th scope="row">${a}</th>${t.map((b, j) => (i === j ? html`<td class="self">1</td>` : isNum(m[i][j]) ? html`<td style="${cell(m[i][j])}" title="${a} and ${b}: ${dec(m[i][j])}">${dec(m[i][j])}</td>` : html`<td class="self" title="Not enough shared history">—</td>`))}</tr>`)}</tbody></table></div>
-    <p class="disclaimer">${term('correlation')} of ${data.basis || 'daily prices'}${data.observations ? ` over ${data.observations} trading days` : ''}. ${data.missing?.length ? `No prices for ${data.missing.join(', ')}. ` : ''}It describes the recent past, and stocks tend to move together more in a crash, when you least want them to.</p>`);
+    <p class="disclaimer">${term('correlation')} of ${data.basis || 'daily prices'}${data.observations ? ` over ${data.observations} trading days` : ''}. ${data.note ? `${data.note} ` : ''}${data.missing?.length ? `No prices for ${data.missing.join(', ')}. ` : ''}It describes the recent past, and stocks tend to move together more in a crash, when you least want them to.</p>`);
 }
 on('click', { corrRefresh: () => load() });
 listen('watchlist', () => { data = null; });

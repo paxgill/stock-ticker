@@ -119,7 +119,7 @@ STRATEGY_PRESETS = [
         "type": "Trend",
         "complexity": "Beginner",
         "expected_return": "Not tested",
-        "description": "Equal weight across all four signals. A safe starting point for most investors.",
+        "description": "Equal weight across all four signals. The default. In a test on 435 stocks it had no measurable edge over the next 20 days.",
         "risk_tolerance": "Moderate",
         "horizon": "Swing",
         "ma_weight": 0.25,

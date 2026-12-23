@@ -5,8 +5,11 @@ import pandas as pd
 from flask import Blueprint, jsonify, request
 
 from .. import charts, fundamentals, market, news, validate
+from ..indicators import round_price
+from ..models import PortfolioPosition, WatchlistItem, db
 from ..narratives import fetch_index_data, generate_market_summary
-from ..quotes import get_quotes
+from ..quotes import get_quotes, prices_first, saved_quotes, year_range
+from ..risk import ASYNC_NOTE, correlations
 from ..signals import detect_surge_crash
 from ..validate import ApiError
 
@@ -64,6 +67,23 @@ def quotes():
     return jsonify({**bad, **(get_quotes(syms) if syms else {})})
 
 
+@bp.post("/api/quote/first")
+def first():
+    """Just the prices, while /api/quote is still collecting the histories. Leaves out tickers it can't
+    be faster for.
+    """
+    return jsonify(prices_first(validate.symbols(validate.body().get("tickers"))))
+
+
+@bp.get("/api/quote/saved")
+def saved():
+    """Quotes for the watchlist and portfolio from the database, so the page can show something
+    right away. It never waits for Yahoo.
+    """
+    symbols = {s for m in (WatchlistItem, PortfolioPosition) for (s,) in db.session.query(m.symbol).distinct()}
+    return jsonify(saved_quotes(sorted(symbols)))
+
+
 @bp.post("/api/ticker-details")
 def ticker_details():
     """Extended hours prices, 52-week range, short interest and the next earnings date"""
@@ -71,28 +91,34 @@ def ticker_details():
     bars = market.daily_many(syms, "2y", max_age=3600)
     # Asking for a ticker that doesn't exist makes yfinance throw away its Yahoo session
     real = [s for s in syms if s in bars]
-    info, earnings = market.info_many(real), market.earnings_many(real)
+    live, extras = market.live_many(real, max_age=900), market.extras_many(real)
+    # Quotes need a session, and Yahoo often refuses those for a while. Then the last quote gets too old and
+    # the pre-market price used to disappear. This one comes without a session.
+    late = market.prices_now(real) if any(s not in live or live[s].age > 120 for s in real) and market.out_of_hours() else {}
     num = lambda x: float(x) if isinstance(x, (int, float)) and x == x and x > 0 else None
     out = {}
     for s in syms:
-        i, year = info.get(s) or {}, bars[s].value.tail(252) if s in bars else None
+        i, year = live[s].value if s in live else {}, year_range(bars[s].value) if s in bars else None
         close = num(i.get("regularMarketPrice"))
         state = str(i.get("marketState") or "")
         # Yahoo keeps the old pre-market price around all day, so only show the one that's current
         pre = num(i.get("preMarketPrice")) if state.startswith("PRE") else None
         post = num(i.get("postMarketPrice")) if state.startswith("POST") or state in ("CLOSED", "PREPRE") else None
+        if s in late and num(late[s].value.get("price")):
+            close, pre, post = late[s].value["price"], late[s].value.get("pre"), late[s].value.get("post")
         pct = lambda p: round((p / close - 1) * 100, 2) if p and close else None
-        high = num(i.get("fiftyTwoWeekHigh")) or (float(year["High"].max()) if year is not None else None)
-        low = num(i.get("fiftyTwoWeekLow")) or (float(year["Low"].min()) if year is not None else None)
-        short, earn = num(i.get("shortPercentOfFloat")), earnings.get(s)
+        high = num(i.get("fiftyTwoWeekHigh")) or (year[1] if year else None)
+        low = num(i.get("fiftyTwoWeekLow")) or (year[0] if year else None)
+        more = extras.get(s) or {}
+        short, earn = num(more.get("short")), more.get("date")
         out[s] = {
             "name": i.get("longName") or i.get("shortName"),
-            "pre_price": round(pre, 2) if pre else None, "pre_pct": pct(pre),
-            "post_price": round(post, 2) if post else None, "post_pct": pct(post),
-            "high_52w": round(high, 2) if high else None, "low_52w": round(low, 2) if low else None,
+            "pre_price": round_price(pre) if pre else None, "pre_pct": pct(pre),
+            "post_price": round_price(post) if post else None, "post_pct": pct(post),
+            "high_52w": round_price(high) if high else None, "low_52w": round_price(low) if low else None,
             "short_interest": round(short, 4) if short else None,           # 0.15 means 15%
             "earn_date": earn, "days_to_earn": (date.fromisoformat(earn) - market.today_et()).days if earn else None,
-        } if i or year is not None else {}
+        } if i or s in late or year is not None else {}
     return jsonify(out)
 
 
@@ -121,16 +147,18 @@ def correlation():
     syms = validate.symbols(validate.body().get("tickers"))
     if len(syms) < 2:
         return jsonify({"error": "Need at least 2 tickers", "code": "bad_input", "tickers": [], "matrix": []})
-    got = {s: r.value["Close"] for s, r in market.daily_many(syms, "3mo", max_age=1800).items() if len(r.value) >= 20}
+    bars = market.daily_many(syms, "3mo", max_age=1800)
+    got = {s: r.value["Close"] for s, r in bars.items() if len(r.value) >= 20}
     short = [s for s in syms if s not in got]
     # Only days they all traded. Otherwise crypto's weekends would throw out every Monday.
+    hours = {s: market.closing_hour(bars[s].value) for s in got}
     returns = pd.DataFrame({s: got[s] for s in syms if s in got}).dropna().pct_change().dropna()
     if len(got) < 2 or len(returns) < 15:
         state = market.provider.snapshot()
         why = market.provider.trouble() if state["provider"] != "ok" else "Not enough shared history"
         return jsonify({"error": why, "code": "not_found", "tickers": [], "matrix": [], "missing": short})
-    corr = returns.corr()
-    return jsonify({"tickers": list(corr.columns), "matrix": [[round(float(v), 2) if v == v else None for v in row] for row in corr.values],
+    corr, shifted = correlations(returns, hours)
+    return jsonify({"note": ASYNC_NOTE if shifted else None, "tickers": list(corr.columns), "matrix": [[round(float(v), 2) if v == v else None for v in row] for row in corr.values],
                     "basis": "daily returns", "observations": len(returns), "missing": short, "generated_at": stamp()})
 
 
@@ -162,7 +190,7 @@ def heatmap():
         closes = r.value["CloseRaw"]
         if len(closes) >= 2:
             sectors.append({"symbol": sym, "name": SECTOR_ETFS[sym], "price": round(float(closes.iloc[-1]), 2),
-                            "pct": round((float(closes.iloc[-1]) / float(closes.iloc[-2]) - 1) * 100, 2), "stale": r.stale})
+                            "pct": round(market.day_change(r.value)[1], 2), "stale": r.stale})
     if not sectors:
         raise no_data()
     order = list(SECTOR_ETFS)
@@ -188,7 +216,7 @@ def ticker_filings(ticker):
 
 @bp.get("/api/surge-crash/<ticker>")
 def surge_crash(ticker):
-    """Biggest one-day moves, close minus open.
+    """Biggest one-day moves in percent, close to close.
 
     type is 'surge' or 'crash', n is 1-50, period is a yfinance period like '1y'.
     """
@@ -207,6 +235,7 @@ def surge_crash(ticker):
     if bars is None:
         raise no_data(sym)
     bars = bars[bars.index >= bars.index[-1] - pd.Timedelta(days=days)]
+    # A day that's missing would turn two moves into one
     dates, changes = detect_surge_crash(bars, detect_type=kind, num_output=n)
     return jsonify({"ticker": sym, "type": kind, "period": period,
                     "results": [{"date": d, "change": c} for d, c in zip(dates, changes)]})

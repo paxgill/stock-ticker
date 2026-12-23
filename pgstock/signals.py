@@ -98,6 +98,34 @@ def detect_regime(hist: pd.DataFrame) -> dict:
 
     ADX gives trend strength. ATR% vs its 50-day median gives volatility.
     """
+    if hist is None or len(hist) < 30 or not {"High", "Low", "Close"}.issubset(hist.columns):
+        return _label_regime()
+    high, low, close = (hist[c].astype(float) for c in ("High", "Low", "Close"))
+    m = _regime_numbers(high.to_frame(), low.to_frame(high.name), close.to_frame(high.name))
+    return _label_regime(**{k: _number(v[0]) for k, v in m.items()})
+
+
+def _number(x):
+    """A plain float, or None for NaN"""
+    return None if x != x else float(x)
+
+
+def _last(table: pd.DataFrame) -> np.ndarray:
+    """Last value in each column that isn't NaN"""
+    end = table.iloc[-1]
+    return (table.ffill().iloc[-1] if end.isna().any() else end).to_numpy()
+
+
+def _regime_numbers(high, low, close) -> dict:
+    """Tables with one column per period, and an array with one number per column back"""
+    adx = ind.adx(high, low, close, 14)
+    atr = ind.atr(high, low, close, 14)
+    atr_pct = atr / close * 100
+    return {"adx_val": _last(adx["adx"]), "plus_di": _last(adx["plus_di"]), "minus_di": _last(adx["minus_di"]),
+            "atr_val": _last(atr), "atr_pct_val": _last(atr_pct), "atr_pct_median": atr_pct.tail(50).median().to_numpy()}
+
+
+def _label_regime(adx_val=None, plus_di=None, minus_di=None, atr_val=None, atr_pct_val=None, atr_pct_median=None) -> dict:
     out = {
         "label": "Undetermined", "adx": None, "plus_di": None, "minus_di": None,
         "atr_pct": None, "atr_pct_median": None, "atr": None, "trending": False,
@@ -105,24 +133,6 @@ def detect_regime(hist: pd.DataFrame) -> dict:
         "family_mult": REGIME_FAMILY_MULT["Undetermined"],
         "haircut": 1.0, "stop_atr_mult": 1.5,
     }
-    if hist is None or len(hist) < 30 or not {"High", "Low", "Close"}.issubset(hist.columns):
-        return out
-
-    high = hist["High"].astype(float)
-    low = hist["Low"].astype(float)
-    close = hist["Close"].astype(float)
-
-    adx_d = ind.adx(high, low, close, 14)
-    adx_val = ind.last_value(adx_d["adx"])
-    plus_di = ind.last_value(adx_d["plus_di"])
-    minus_di = ind.last_value(adx_d["minus_di"])
-
-    atr_series = ind.atr(high, low, close, 14)        # used again later
-    atr_val = ind.last_value(atr_series)
-    atr_pct_series = atr_series / close * 100
-    atr_pct_val = ind.last_value(atr_pct_series)
-    atr_pct_median = float(atr_pct_series.tail(50).median()) if atr_pct_series.notna().any() else None
-
     if adx_val is None or atr_pct_val is None or atr_pct_median is None:
         return out
 
@@ -158,6 +168,7 @@ def detect_regime(hist: pd.DataFrame) -> dict:
 
 # Scoring
 LOOKBACK = 256        # enough bars for MA200 and 12-1 momentum, which needs 253
+BATCH = 250           # days worked out at once when replaying
 RISK_PCT = {"Conservative": 0.5, "Moderate": 1.0, "Aggressive": 2.0}
 
 
@@ -167,47 +178,83 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
     Only the last LOOKBACK bars count, so the live signal, the backtest and the
     scoreboard all see the same thing however much history was loaded.
     """
-    if hist is None or len(hist) < 20:
-        return None
-    if not {"High", "Low", "Close", "Volume"}.issubset(hist.columns):
-        return None
+    return analyze_many([(symbol, hist)], profile)[0]
 
-    hist = hist.tail(LOOKBACK)
+
+COLUMNS = ("High", "Low", "Close", "Volume")
+
+
+def analyze_many(items: list, profile: dict) -> list:
+    """analyze_ticker for a list of (symbol, bars), all at once. Much faster than one by one."""
+    out = [None] * len(items)
+    usable = [i for i, (_, h) in enumerate(items) if h is not None and len(h) >= 20 and set(COLUMNS).issubset(h.columns)]
+    if usable:
+        windows = {c: np.concatenate([_windows(items[i][1][c].to_numpy(float), [len(items[i][1]) - 1]) for i in usable])
+                   for c in COLUMNS}
+        for i, m in zip(usable, _measure(windows, profile)):
+            out[i] = _judge(items[i][0], m, profile)
+    return out
+
+
+def _windows(values: np.ndarray, ends) -> np.ndarray:
+    """The LOOKBACK bars up to and including each end, one row each. NaN before the first bar."""
+    tail = values[max(0, ends[0] - LOOKBACK + 1):]
+    padded = np.concatenate([np.full(max(0, LOOKBACK - 1 - ends[0]), np.nan), tail])
+    return np.lib.stride_tricks.sliding_window_view(padded, LOOKBACK)[np.asarray(ends) - ends[0]]
+
+
+def _measure(windows: dict, profile: dict) -> list:
+    """Every number the rules below look at, as one dict per window"""
+    c, v = windows["Close"], windows["Volume"]
+    high, low, close = (pd.DataFrame(windows[k].T) for k in ("High", "Low", "Close"))
+    n = LOOKBACK - np.isnan(c).sum(axis=1)
+    days = int(profile.get("momentum_days", 10))
+    rsi_period = PRESET_RULES.get(profile.get("preset_key"), {}).get("rsi_period", 14)
+    macd = ind.macd(close)
+    ma50, ma200 = ind.sma(close, 50), ind.sma(close, 200)
+    change = lambda end, start: np.where(c[:, start] == 0, np.nan, (c[:, end] / c[:, start] - 1) * 100)
+    was50, was200 = ma50.shift(1), ma200.shift(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        found = {
+            "n": n, "price": c[:, -1], "prev_price": c[:, -2],
+            **_regime_numbers(high, low, close),
+            "rsi": _last(ind.wilder_rsi(close, rsi_period)),
+            "macd_hist": _last(macd["hist"]), "macd_line": _last(macd["macd"]),
+            "pct_b": _last(ind.bollinger(close, 20, 2)["pct_b"]),
+            "avg_vol": v[:, -20:].mean(axis=1), "last_vol": v[:, -1],
+            "ma20": c[:, -20:].mean(axis=1), "ma50": c[:, -50:].mean(axis=1), "ma200": c[:, -200:].mean(axis=1),
+            "golden": ((was50 < was200) & (ma50 >= ma200)).tail(20).any().to_numpy(),
+            "death": ((was50 > was200) & (ma50 <= ma200)).tail(20).any().to_numpy(),
+            "mom12": change(-22, -253), "mom_n": change(-1, -days - 1) if days < LOOKBACK else np.full(len(c), np.nan),
+            "obv_slope": ind.obv_slopes(c, v, 20),
+        }
+    names, columns = list(found), [a.tolist() for a in found.values()]
+    return [{k: None if x != x else x for k, x in zip(names, row)} for row in zip(*columns)]
+
+
+def _judge(symbol: str, m: dict, profile: dict) -> dict | None:
+    """Turns the numbers from _measure into a signal"""
     rules = PRESET_RULES.get(profile.get("preset_key"), {})
+    n_bars, price = m["n"], m["price"]
+    price_up = price >= m["prev_price"]
 
-    closes = hist["Close"].astype(float)
-    highs = hist["High"].astype(float)
-    lows = hist["Low"].astype(float)
-    volumes = hist["Volume"].astype(float)
-
-    price = float(closes.iloc[-1])
-    prev_price = float(closes.iloc[-2]) if len(closes) > 1 else price
-    price_up = price >= prev_price
-
-    rvol = compute_rvol(volumes)
+    rvol = m["last_vol"] / m["avg_vol"] if m["avg_vol"] and m["avg_vol"] > 0 else 1.0
     rvol_label = rvol_tier(rvol)
     low_volume = rvol < 0.75
 
-    regime = detect_regime(hist)
+    regime = _label_regime(**{k: m[k] for k in ("adx_val", "plus_di", "minus_di", "atr_val", "atr_pct_val",
+                                                "atr_pct_median")}) if n_bars >= 30 else _label_regime()
     fam_mult = regime["family_mult"]
 
     # Indicators
     rsi_period = rules.get("rsi_period", 14)
-    rsi = ind.last_value(ind.wilder_rsi(closes, rsi_period), 50.0)
-    macd_d = ind.macd(closes)
-    macd_hist = ind.last_value(macd_d["hist"], 0.0)
-    macd_line = ind.last_value(macd_d["macd"], 0.0)
-    # already computed in detect_regime
-    atr_val = regime["atr"] if regime["atr"] is not None else ind.last_value(ind.atr(highs, lows, closes, 14), 0.0)
-    bb = ind.bollinger(closes, 20, 2)
-    pct_b = ind.last_value(bb["pct_b"], 0.5)
-    obv_sl = ind.obv_slope(closes, volumes, 20)
-    mom12 = ind.momentum_12_1(closes)
-    mom_n = ind.momentum_simple(closes, int(profile.get("momentum_days", 10)))
-
-    ma20 = float(closes.tail(20).mean()) if len(closes) >= 20 else None
-    ma50 = float(closes.tail(50).mean()) if len(closes) >= 50 else None
-    ma200 = float(closes.tail(200).mean()) if len(closes) >= 200 else None
+    or_else = lambda k, default: default if m[k] is None else m[k]
+    rsi = or_else("rsi", 50.0)
+    macd_hist, macd_line = or_else("macd_hist", 0.0), or_else("macd_line", 0.0)
+    atr_val = regime["atr"] if regime["atr"] is not None else or_else("atr_val", 0.0)
+    pct_b, obv_sl = or_else("pct_b", 0.5), m["obv_slope"]
+    mom12, mom_n = m["mom12"], m["mom_n"]
+    ma20, ma50, ma200 = m["ma20"], m["ma50"], m["ma200"]
 
     # Signals by family
     members: list[dict] = []   # each has name, family, score, reason, extras
@@ -217,12 +264,7 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
         golden = death = False
         if ma200 is not None:
             is_bull = ma50 > ma200
-            ma50_s = ind.sma(closes, 50)
-            ma200_s = ind.sma(closes, 200)
-            golden_s = (ma50_s.shift(1) < ma200_s.shift(1)) & (ma50_s >= ma200_s)
-            death_s = (ma50_s.shift(1) > ma200_s.shift(1)) & (ma50_s <= ma200_s)
-            golden = bool(golden_s.iloc[-20:].any())
-            death = bool(death_s.iloc[-20:].any())
+            golden, death = m["golden"], m["death"]
             score = 1.0 if is_bull else -1.0
             if golden:
                 tag = ", golden cross in the last 20 days"
@@ -280,9 +322,8 @@ def analyze_ticker(symbol: str, hist: pd.DataFrame, profile: dict) -> dict | Non
                     "reason": (f"On-balance volume moving {obv_sl:+.2f}× average volume a day — "
                                f"{'accumulation' if obv_score > 0 else 'distribution' if obv_score < 0 else 'flat'}")})
 
-    if len(volumes) >= 20:
-        avg_vol = float(volumes.tail(20).mean())
-        vol_ratio = float(volumes.iloc[-1]) / avg_vol if avg_vol > 0 else 1.0
+    if m["avg_vol"] is not None:
+        vol_ratio = rvol
         thr = float(profile.get("volume_spike_threshold", 1.5))
         if vol_ratio >= thr:
             vscore = (0.8 if price_up else -0.8) * min(1.0, vol_ratio / (2 * thr) + 0.5)
@@ -538,18 +579,25 @@ def replay_signals(symbol: str, history: pd.DataFrame, profile: dict,
             since_d = date.fromisoformat(str(since)[:10]) if not isinstance(since, date) else since
         indices = [i for i in range(n) if since_d is None or _bar_date(dates[i]) >= since_d]
 
+    results = {}
+    enough = [i for i in indices if i >= 19] if set(COLUMNS).issubset(hist.columns) else []
+    columns = {c: hist[c].to_numpy(float) for c in COLUMNS} if enough else {}
+    for at in range(0, len(enough), BATCH):
+        ends = enough[at:at + BATCH]
+        windows = {c: _windows(x, ends) for c, x in columns.items()}         # only bars up to day i
+        results.update(zip(ends, (_judge(symbol, m, profile) for m in _measure(windows, profile))))
+
     records = []
     single = as_of is not None
     for i in indices:
-        sub = hist.iloc[max(0, i - LOOKBACK + 1): i + 1]
-        res = analyze_ticker(symbol, sub, profile)   # only bars up to day i
+        res = results.get(i)
         if res is None and not single:
             continue
         records.append({
             "snapshot_date": str(_bar_date(dates[i])),
             "bar_index": i,
-            "n_bars": len(sub),
-            "had_ma200": len(sub) >= 200,
+            "n_bars": min(i + 1, LOOKBACK),
+            "had_ma200": i >= 199,
             "price_close_adj": round(closes_adj[i], 4),
             "price_close_raw": round(closes_raw[i], 4) if closes_raw else None,
             "price_next_open_adj": round(opens_adj[i + 1], 4) if (opens_adj and i + 1 < n) else None,
@@ -567,7 +615,7 @@ def detect_surge_crash(
     detect_type: str = "surge",
     num_output: int = 5,
 ) -> tuple[list[str], list[float]]:
-    """Finds the biggest one-day moves, measured close minus open.
+    """Finds the biggest one-day moves in percent, from one close to the next.
 
     detect_type is 'surge' for gains or 'crash' for losses.
     Returns (dates, changes) with the biggest move first.
@@ -575,12 +623,10 @@ def detect_surge_crash(
     if hist is None or hist.empty:
         return [], []
 
-    required = {"Open", "Close"}
-    if not required.issubset(hist.columns):
+    if "Close" not in hist.columns:
         return [], []
 
-    df = hist[["Open", "Close"]].copy()
-    df["change"] = df["Close"].astype(float) - df["Open"].astype(float)
+    df = pd.DataFrame({"change": hist["Close"].astype(float).pct_change() * 100})
 
     detect_type = (detect_type or "surge").lower()
     if detect_type == "crash":

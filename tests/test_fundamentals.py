@@ -95,6 +95,7 @@ RECENT = {"filings": {"recent": {"form": ["4", "8-K", "10-K/A"], "filingDate": [
 
 @pytest.fixture
 def sec(make_app, monkeypatch):
+    monkeypatch.setattr(fund.market, "today_et", lambda: date(2025, 6, 30))       # the reports above are the newest
     calls = fake_get(monkeypatch, {"company_tickers": TICKERS, "companyfacts": FACTS, "submissions": RECENT})
     client = make_app(SEC_USER_AGENT="Test test@example.com").test_client()
     return client, calls

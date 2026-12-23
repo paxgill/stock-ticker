@@ -329,3 +329,13 @@ def test_error_text_kept_as_a_token_is_dropped():
     market._fix_session()
     assert data._crumb == "3xMuttYsYbY"
     data._crumb = None
+
+
+def test_prices_that_are_refused_are_not_reported_as_unknown_tickers(client, monkeypatch, no_sleep):
+    """A 403 for the price history was treated like one for company info: "Prices still work", next to no prices"""
+    def refuse(*a):
+        raise Unauthorized
+    monkeypatch.setattr(market, "_daily_bars", refuse)
+    q = client.post("/api/quote", json={"tickers": ["KO"]}).json["KO"]
+    assert q["code"] == "provider_down"
+    assert client.get("/api/data-status").json["provider"] == "down"

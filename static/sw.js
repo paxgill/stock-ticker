@@ -1,29 +1,30 @@
-// Service worker: network first, cache only as the offline fallback.
+// Service worker: network first, cache only as the offline fallback. Files with a version in their
+// address (?v=) never change, so those come from the cache.
 // Version 1 of this file was cache first and kept people on old code, so activate() clears its
 // cache and reloads any page it was still serving.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL = `pg-shell-${VERSION}`;
 const DATA = 'pg-data-v2';
 const OLD_SHELL = 'pg-shell-v1';
 
 const ASSETS = [
-  '/', '/css/app.css', '/icon.svg', '/manifest.webmanifest', '/js/theme.js', '/js/main.js',
-  ...['ai', 'api', 'charts', 'dom', 'format', 'glossary', 'state', 'ui'].map((f) => `/js/core/${f}.js`),
-  ...['backtest', 'basket', 'correlation', 'dashboard', 'heatmap', 'journal', 'login', 'onboarding', 'options', 'portfolio', 'scoreboard', 'signals'].map((f) => `/js/views/${f}.js`),
-  ...['alerts', 'chart', 'compare', 'import', 'optionspanel', 'palette', 'profile', 'quiz', 'settings', 'sizing', 'ticker', 'timemachine', 'trade', 'widget'].map((f) => `/js/dialogs/${f}.js`),
-  '/js/shell.js', '/js/refresh.js', '/js/data/options_strategies.js', '/js/data/quizzes.js', '/js/data/scriptable.js',
-  '/vendor/plotly/plotly-finance.min.js',
+  '/', '/icon.svg', '/manifest.webmanifest',
   '/vendor/fonts/besley-latin-wght-normal.woff2', '/vendor/fonts/libre-franklin-latin-wght-normal.woff2', '/vendor/fonts/jetbrains-mono-latin-wght-normal.woff2',
 ];
+// The page lists the current address of every script and style
+const versioned = (page) => [...new Set(page.match(/\/[\w./-]+\?v=\w+/g))];
 
 // Enough to open the watchlist offline. Nothing else from the API is kept.
-const OFFLINE_GET = ['/api/session', '/api/watchlist', '/api/preferences', '/api/profiles', '/api/market-summary'];
+const OFFLINE_GET = ['/api/session', '/api/quote/saved', '/api/watchlist', '/api/preferences', '/api/profiles', '/api/market-summary'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil((async () => {
     const c = await caches.open(SHELL);
     // One missing file must not block the update
-    await Promise.all(ASSETS.map((u) => fetch(u, { cache: 'reload' }).then((r) => (r.ok ? c.put(u, r) : null)).catch(() => null)));
+    const save = (list) => Promise.all(list.map((u) => fetch(u).then((r) => (r.ok && (!u.includes('?v=') || /immutable/.test(r.headers.get('Cache-Control'))) ? c.put(u, r) : null)).catch(() => null)));
+    await save(ASSETS);
+    const page = await c.match('/');
+    if (page) await save(versioned(await page.text()));
     await self.skipWaiting();
   })());
 });
@@ -53,8 +54,30 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   if (OFFLINE_GET.includes(url.pathname)) { e.respondWith(networkFirst(e.request, DATA, url.pathname)); return; }
   if (url.pathname.startsWith('/api/')) return;
+  if (url.searchParams.has('v')) { e.respondWith(keep(e.request, url)); return; }
   e.respondWith(networkFirst(e.request, SHELL, url.pathname === '/index.html' ? '/' : url.pathname));
 });
+
+async function keep(request, url) {
+  const c = await caches.open(SHELL), key = url.pathname + url.search;
+  const hit = await c.match(key);
+  if (hit) return hit;
+  try {
+    const res = await fetch(request);
+    // While the app is being updated, the address can be new and the answer still the old file.
+    // The server says "immutable" only if the two match, and anything else must not be kept.
+    if (res.ok && /immutable/.test(res.headers.get('Cache-Control'))) {
+      const copy = res.clone();
+      // Out with the previous version of the same file
+      c.keys().then((all) => Promise.all(all.filter((r) => new URL(r.url).pathname === url.pathname).map((r) => c.delete(r)))).then(() => c.put(key, copy)).catch(() => {});
+    }
+    return res;
+  } catch (err) {
+    const older = await c.match(url.pathname, { ignoreSearch: true });
+    if (older) return older;
+    throw err;
+  }
+}
 
 async function networkFirst(request, cacheName, key) {
   try {

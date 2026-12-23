@@ -19,9 +19,9 @@ def fetch_index_data() -> dict:
         closes = r.value["CloseRaw"]
         if len(closes) < 2:
             continue
-        prev, cur = float(closes.iloc[-2]), float(closes.iloc[-1])
-        results[sym] = {"name": INDICES[sym], "price": round(cur, 2), "pct": round((cur / prev - 1) * 100, 2),
-                        "change": round(cur - prev, 2), "date": closes.index[-1].date().isoformat(), "stale": r.stale}
+        cur, (change, pct) = float(closes.iloc[-1]), market.day_change(r.value)
+        results[sym] = {"name": INDICES[sym], "price": round(cur, 2), "pct": round(pct, 2),
+                        "change": round(change, 2), "date": closes.index[-1].date().isoformat(), "stale": r.stale}
     return results
 
 
@@ -112,17 +112,17 @@ def generate_trade_description(analysis: dict) -> str:
 
     if signal == "HOLD":
         if notes:
-            out = [f"{symbol} is a HOLD with a score of {score}. {_plain_note(notes[-1])}."]
+            out = [f"The rules rate {symbol} a HOLD with a score of {score}. {_plain_note(notes[-1])}."]
         else:
             lean = "leaning bullish" if score >= 55 else "leaning bearish" if score <= 45 else "with no clear direction"
-            out = [f"{symbol} is a HOLD with a score of {score}, {lean}."]
+            out = [f"The rules rate {symbol} a HOLD with a score of {score}, {lean}."]
         side = 1 if score >= 50 else -1
     else:
         side = 1 if signal == "BUY" else -1
         limit = limits.get(signal.lower())
         past = abs(score - limit) if limit is not None else abs(score - 50)
         strength = "strong" if past >= 12 else "moderate" if past >= 5 else "borderline"
-        out = [f"{symbol} is a {strength} {signal} with a score of {score}."]
+        out = [f"The rules rate {symbol} a {strength} {signal} with a score of {score}."]
     out.append(_SCALE)
 
     families = analysis.get("families") or {}
@@ -237,7 +237,8 @@ def generate_options_plan(rec: dict, strategy_id: str) -> dict | None:
     about = "About " if estimate else ""
 
     order_lines = [f"{l['action']} {l['qty']} × {ticker} {l['expiry']} {_strike(l['strike'])} {l['type']}"
-                   f"  @ ${l['price']:.2f} (estimate)" for l in trade["legs"]]
+                   f"  @ ${l['price']:.2f} " + (f"(bid {l['bid']:.2f}, ask {l['ask']:.2f})" if l.get("quoted") else "(estimate)")
+                   for l in trade["legs"]]
 
     if max_loss is None:
         loss = ("Unlimited. The higher the stock goes, the more this loses, and there is no cap. "

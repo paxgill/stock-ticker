@@ -9,6 +9,7 @@ from datetime import date, timedelta
 import pandas as pd
 from sqlalchemy.exc import IntegrityError
 
+from . import market
 from . import scoreboard as sb
 from .database import upsert
 from .models import PricesDaily, SignalSnapshot, db
@@ -47,8 +48,9 @@ def upsert_prices(symbol: str, df: pd.DataFrame):
 
 
 def prices_list(symbol: str) -> list:
-    rows = PricesDaily.query.filter_by(symbol=symbol).order_by(PricesDaily.d).all()
-    return [{"date": r.d, "close": r.close_adj, "open": r.open_adj, "close_raw": r.close_raw} for r in rows]
+    rows = db.session.query(PricesDaily.d, PricesDaily.close_adj, PricesDaily.open_adj, PricesDaily.close_raw) \
+        .filter_by(symbol=symbol).order_by(PricesDaily.d)
+    return [{"date": d, "close": close, "open": open_, "close_raw": raw} for d, close, open_, raw in rows]
 
 
 # Backfill
@@ -113,9 +115,9 @@ def _apply_returns(snap, fr: dict):
                 setattr(snap, no_field, h["no"])
 
 
-def mature_symbol(symbol: str):
+def mature_symbol(symbol: str, prices: list | None = None):
     """Fills in returns for days that have finished since last time"""
-    prices = prices_list(symbol)
+    prices = prices_list(symbol) if prices is None else prices
     if not prices:
         return
     date_to_idx = {p["date"]: i for i, p in enumerate(prices)}
@@ -151,9 +153,11 @@ def build_scoreboard(symbols, profile_key_val, horizon=20, benchmark_rets=None,
     per_ticker = []
     by_regime, by_type = {}, {}
     all_hit_abs, all_hit_rel = [], []
+    loaded = []
 
     for sym in symbols:
-        mature_symbol(sym)
+        prices = prices_list(sym)
+        mature_symbol(sym, prices)
         q = SignalSnapshot.query.filter_by(symbol=sym, profile_key=profile_key_val)
         if source == "live":
             q = q.filter_by(source="live")
@@ -162,8 +166,9 @@ def build_scoreboard(symbols, profile_key_val, horizon=20, benchmark_rets=None,
             per_ticker.append({"symbol": sym, "n": 0, "no_data": True})
             continue
 
+        loaded += snaps
         scores, rets_cc, hits_abs, hits_rel, hold_drift, spark = [], [], [], [], [], []
-        now_scale = {p["date"]: p["close"] for p in prices_list(sym)}     # snapshots keep pre-split prices
+        now_scale = {p["date"]: p["close"] for p in prices}     # snapshots keep pre-split prices
         for s in snaps:
             r_cc = _ret_field(s, horizon)
             spark.append({"date": s.snapshot_date.isoformat(), "price": now_scale.get(s.snapshot_date, s.price_close_adj),
@@ -203,9 +208,7 @@ def build_scoreboard(symbols, profile_key_val, horizon=20, benchmark_rets=None,
             "fwd": fwd, "hold_drift": sb.avg(hold_drift), "sparkline": spark,
         })
 
-    xs_ic = {H: sb.cross_sectional_ic({d: [(p[0], p[1]) for p in pairs]
-                                       for d, pairs in _xs_for_horizon(symbols, profile_key_val, H, source).items()}, H)
-             for H in sb.HORIZONS}
+    xs_ic = {H: sb.cross_sectional_ic(_by_date(loaded, H), H) for H in sb.HORIZONS}
 
     regime_tbl = {reg: {"hit": sb.hit_rate([sb.hit_absolute(sig, r) for sig, r in rows], horizon, len(symbols)),
                         "avg_ret": sb.avg([r for _, r in rows])}
@@ -292,12 +295,16 @@ def _verdict(signal, ret_cc, spy_ret):
     return base
 
 
-def _price_disclosure(rec) -> dict:
+def _price_disclosure(rec, splits=()) -> dict:
+    """splits is [(date, ratio)]. Yahoo's old prices are already divided by every split since."""
     adj, raw = rec["price_close_adj"], rec["price_close_raw"]
+    for day, ratio in splits:
+        if raw and rec.get("snapshot_date") and day.isoformat() > rec["snapshot_date"]:
+            raw = round(raw * ratio, 4)
     if raw and adj and abs(adj - raw) / raw > 0.02:
         return {"corporate_action": True, "adjusted": adj, "as_traded": raw,
                 "note": ("A split or sizable dividend occurred between this date and today, "
-                         "so the split-adjusted price shown differs from what traded live.")}
+                         "so the adjusted price shown differs from what it really traded at.")}
     return {"corporate_action": False, "adjusted": adj, "as_traded": raw}
 
 
@@ -342,7 +349,7 @@ def build_timemachine(symbol, df_adj, profile, as_of, spy_prices=None) -> dict:
         "signed_score": rec["signed_score"],
         "availability": _availability(rec["n_bars"]),
         "outcome": outcome,
-        "price_disclosure": _price_disclosure(rec),
+        "price_disclosure": _price_disclosure(rec, market.about(df_adj).splits),
         "context": _context_dates(symbol, df_adj, profile, prices, d2i, idx, spy_prices),
         "disclaimer": DISCLAIMER,
     }
@@ -372,14 +379,10 @@ def _context_dates(symbol, df_adj, profile, prices, d2i, target_idx, spy_prices)
     return out
 
 
-def _xs_for_horizon(symbols, pkey, H, source):
+def _by_date(snaps, H):
     """{date: [(score, return)]} for all the tickers"""
     out = {}
-    q = SignalSnapshot.query.filter(SignalSnapshot.symbol.in_(list(symbols)),
-                                    SignalSnapshot.profile_key == pkey)
-    if source == "live":
-        q = q.filter(SignalSnapshot.source == "live")
-    for s in q.all():
+    for s in snaps:
         r = _ret_field(s, H)
         if r is not None and s.signed_score is not None:
             out.setdefault(s.snapshot_date, []).append((s.signed_score, r))

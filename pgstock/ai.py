@@ -172,7 +172,8 @@ def explain_signal(analysis: dict, force: bool = False) -> str | None:
         "confidence, suggested stop). Do NOT introduce any outside claim about the "
         "company, its products, news, or fundamentals. No price predictions. In 3-4 "
         "sentences, explain plainly why the engine reached this signal and name the "
-        "single strongest counter-signal pulling the other way."
+        "single strongest counter-signal pulling the other way. In a long test these scores had "
+        "no measurable edge, so never suggest that a score makes a move more likely."
     )
     user = json.dumps({
         "symbol": symbol, "signal": signal, "confidence": analysis.get("confidence"),

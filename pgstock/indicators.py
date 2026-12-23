@@ -1,7 +1,8 @@
 """Technical indicators. RSI, ATR and ADX use Wilder's smoothing so they match
 TradingView.
 
-Values are NaN until there are enough bars.
+Values are NaN until there are enough bars. The moving averages, RSI, MACD, ADX, ATR and
+Bollinger also take tables with one column per ticker or period, and do every column at once.
 """
 from __future__ import annotations
 
@@ -29,12 +30,20 @@ def ema(series: pd.Series, span: int) -> pd.Series:
 
 
 def wilder_ema(series: pd.Series, period: int) -> pd.Series:
-    """Wilder's smoothing, an EMA with alpha = 1/period.
+    """Wilder's smoothing, an EMA with alpha = 1/period that starts from the average of the first period.
 
-    The first few values are a little off from the textbook version but they match
-    after about 5 periods. wilder_ema_seeded is the exact one.
+    Starting from the first value alone put RSI up to 14 points off in a stock's first weeks.
+    wilder_ema_seeded is the same thing written as a loop.
     """
-    return series.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
+    values = series.to_numpy(dtype=float)
+    known = ~np.isnan(values)
+    seen = known.cumsum(axis=0)                  # how many values so far, in each column
+    start = np.where(known & (seen <= period), values, 0.0).sum(axis=0) / period
+    values = np.where(seen > period, values, np.where(known & (seen == period), start, np.nan))
+    smooth = series._constructor(values, index=series.index)
+    if isinstance(series, pd.DataFrame):
+        smooth.columns = series.columns
+    return smooth.ewm(alpha=1.0 / period, adjust=False).mean()
 
 
 def wilder_ema_seeded(series: pd.Series, period: int) -> pd.Series:
@@ -63,12 +72,8 @@ def wilder_ema_seeded(series: pd.Series, period: int) -> pd.Series:
 def true_range(high: pd.Series, low: pd.Series, close: pd.Series) -> pd.Series:
     """Biggest of high-low, high-previous close and low-previous close"""
     prev_close = close.shift(1)
-    ranges = pd.concat([
-        high - low,
-        (high - prev_close).abs(),
-        (low - prev_close).abs(),
-    ], axis=1)
-    return ranges.max(axis=1)
+    # fmax skips the first bar's missing previous close
+    return np.fmax(np.fmax(high - low, (high - prev_close).abs()), (low - prev_close).abs())
 
 
 # Momentum
@@ -102,16 +107,12 @@ def adx(high: pd.Series, low: pd.Series, close: pd.Series, period: int = 14) -> 
     up_move = high.diff()
     down_move = -low.diff()
 
-    plus_dm = pd.Series(
-        np.where((up_move > down_move) & (up_move > 0), up_move, 0.0),
-        index=high.index,
-    )
-    minus_dm = pd.Series(
-        np.where((down_move > up_move) & (down_move > 0), down_move, 0.0),
-        index=high.index,
-    )
+    # The first bar has nothing before it to compare with, so all three start from the second
+    known = up_move.notna()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0).where(known)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0).where(known)
 
-    atr_ = wilder_ema(true_range(high, low, close), period)
+    atr_ = wilder_ema(true_range(high, low, close).where(known), period)
     plus_di = 100 * wilder_ema(plus_dm, period) / atr_
     minus_di = 100 * wilder_ema(minus_dm, period) / atr_
 
@@ -160,12 +161,41 @@ def obv_slope(closes: pd.Series, volumes: pd.Series, window: int = 20) -> float:
     """
     if len(closes) < window + 1:
         return 0.0
-    o = obv(closes.tail(window + 1), volumes.tail(window + 1)).tail(window)
-    avg_volume = float(volumes.tail(window).mean())
-    if not avg_volume > 0:
-        return 0.0
-    slope = np.polyfit(np.arange(window, dtype=float), o.to_numpy(dtype=float), 1)[0]
-    return float(slope / avg_volume)
+    return float(obv_slopes(closes.to_numpy(float)[None], volumes.to_numpy(float)[None], window)[0])
+
+
+def obv_slopes(closes: np.ndarray, volumes: np.ndarray, window: int = 20) -> np.ndarray:
+    """obv_slope for several tickers or periods, one per row. 0 where there isn't enough history."""
+    closes, volumes = closes[:, -window - 1:], volumes[:, -window:]
+    total = np.cumsum(np.sign(np.diff(closes, axis=1)) * volumes, axis=1)
+    average = volumes.mean(axis=1)
+    ok = np.isfinite(total).all(axis=1) & (average > 0)
+    out = np.zeros(len(closes))
+    if ok.any():
+        out[ok] = np.polyfit(np.arange(window, dtype=float), total[ok].T, 1)[0] / average[ok]
+    return out
+
+
+# Share of the day's volume done by each point of the session, open to close. Medians of 24 US stocks
+# over 2 years of hourly prices. The start and the end are the busiest.
+_SESSION = (0, 1 / 6.5, 2 / 6.5, 3 / 6.5, 4 / 6.5, 5 / 6.5, 6 / 6.5, 1)
+_TRADED = (0, 0.245, 0.392, 0.508, 0.608, 0.710, 0.828, 1)
+
+
+def full_day_volume(volumes: pd.Series, share: float) -> pd.Series:
+    """Volumes with today's scaled up to a whole day, when only this share of the session is over.
+
+    Without it every stock looks quiet all morning. The first minutes say too little, so they
+    count as an average day.
+    """
+    if share >= 1 or volumes.empty:
+        return volumes
+    out = volumes.astype(float).copy()
+    if share < 0.05:
+        out.iloc[-1] = out.iloc[-21:-1].mean() if len(out) > 1 else out.iloc[-1]
+    else:
+        out.iloc[-1] /= float(np.interp(share, _SESSION, _TRADED))
+    return out
 
 
 # Range

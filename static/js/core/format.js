@@ -4,12 +4,14 @@ const MINUS = '\u2212';
 const num = (v, d) => Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
+// $ for dollars, otherwise the currency's code. GBp is pence, which is how London quotes prices.
+export const unit = (cur) => (!cur || cur === 'USD' ? '$' : `${cur}\u00a0`);
 // Minus sign goes before the dollar sign
-export const money = (v, d = 2) => (isNum(v) ? `${v < 0 ? MINUS : ''}$${num(v, d)}` : '—');
+export const money = (v, d = 2, cur = '') => (isNum(v) ? `${v < 0 ? MINUS : ''}${unit(cur)}${num(v, d)}` : '—');
 // Share prices under a dollar need more digits
-export const price = (v) => money(v, isNum(v) && v !== 0 && Math.abs(v) < 1 ? 4 : 2);
+export const price = (v, cur = '') => money(v, isNum(v) && v !== 0 && Math.abs(v) < 1 ? 4 : 2, cur);
 export const priceInput = (v) => (!isNum(v) ? '' : v !== 0 && Math.abs(v) < 1 ? String(Number(v.toPrecision(4))) : v.toFixed(2));
-export const signedMoney = (v, d = 2) => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? MINUS : ''}$${num(v, d)}` : '—');
+export const signedMoney = (v, d = 2, cur = '') => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? MINUS : ''}${unit(cur)}${num(v, d)}` : '—');
 export const pct = (v, d = 1) => (isNum(v) ? `${v < 0 ? MINUS : ''}${num(v, d)}%` : '—');
 export const signedPct = (v, d = 1) => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? MINUS : ''}${num(v, d)}%` : '—');
 export const signedNum = (v, d = 2) => (isNum(v) ? `${v > 0 ? '+' : v < 0 ? MINUS : ''}${num(v, d)}` : '—');
@@ -86,4 +88,5 @@ export function marketSession() {
   }
   return { key: 'closed', label: 'Market closed' };
 }
+export const nyDate = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
 export const nyClock = () => new Date().toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' });

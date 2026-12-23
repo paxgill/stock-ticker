@@ -2,18 +2,19 @@
 
 A strategy is only a list of legs. Cost, max gain, max loss, break-evens and the
 payoff chart all come from adding up what the legs are worth, so they can't disagree.
-Leg prices are Black-Scholes estimates from the at-the-money IV, not live quotes.
+Strikes and prices come from the real option chain, halfway between the bid and the ask.
+Black-Scholes fills in when there's no quote, and values the later leg of two-date trades.
 """
 import math
 from datetime import date
 
 import pandas as pd
 
+from . import indicators as ind
 from . import market
-from .signals import compute_rsi
 
 # Constants
-RISK_FREE_RATE = 0.05   # risk-free rate, estimate
+RISK_FREE_RATE = 0.05   # only used when we can't get the Treasury bill rate
 IV_FALLBACK    = 0.25   # used when there's no options data
 
 # Strategy settings, keep these matched with options_strategies.js
@@ -47,34 +48,51 @@ def _norm_pdf(x):
     return math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
 
 
-def bs_greeks(S, K, T, r, sigma, option_type='call'):
+def bs_price(S, K, T, r, sigma, option_type='call', q=0.0):
+    """Only the price from bs_greeks, for when it's needed thousands of times"""
+    if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
+        return 0.0
+    sqrt_T = math.sqrt(T)
+    d1 = (math.log(S / K) + (r - q + 0.5 * sigma ** 2) * T) / (sigma * sqrt_T)
+    d2 = d1 - sigma * sqrt_T
+    S, strike = S * math.exp(-q * T), K * math.exp(-r * T)
+    if option_type.lower() == 'call':
+        price = S * _norm_cdf(d1) - strike * _norm_cdf(d2)
+    else:
+        price = strike * _norm_cdf(-d2) - S * _norm_cdf(-d1)
+    return round(max(price, 0.0), 4)
+
+
+def bs_greeks(S, K, T, r, sigma, option_type='call', q=0.0):
     """Black-Scholes price and Greeks.
 
-    T is in years and sigma is a decimal (0.25 for 25%).
+    T is in years, sigma is a decimal (0.25 for 25%) and q is the yearly dividend yield.
     Theta is per day, vega is per 1% move in IV.
     """
     if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
         return {'price': 0.0, 'delta': 0.0, 'gamma': 0.0, 'theta': 0.0, 'vega': 0.0}
 
     sqrt_T = math.sqrt(T)
-    d1 = (math.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * sqrt_T)
+    d1 = (math.log(S / K) + (r - q + 0.5 * sigma ** 2) * T) / (sigma * sqrt_T)
     d2 = d1 - sigma * sqrt_T
 
     n_d1 = _norm_pdf(d1)
     discount = math.exp(-r * T)
+    paid_out = math.exp(-q * T)          # what's left of the stock after the dividends
+    S = S * paid_out
 
     if option_type.lower() == 'call':
         price = S * _norm_cdf(d1) - K * discount * _norm_cdf(d2)
-        delta = _norm_cdf(d1)
-        theta = (-(S * n_d1 * sigma) / (2 * sqrt_T)
+        delta = paid_out * _norm_cdf(d1)
+        theta = (-(S * n_d1 * sigma) / (2 * sqrt_T) + q * S * _norm_cdf(d1)
                  - r * K * discount * _norm_cdf(d2)) / 365
     else:
         price = K * discount * _norm_cdf(-d2) - S * _norm_cdf(-d1)
-        delta = _norm_cdf(d1) - 1.0
-        theta = (-(S * n_d1 * sigma) / (2 * sqrt_T)
+        delta = paid_out * (_norm_cdf(d1) - 1.0)
+        theta = (-(S * n_d1 * sigma) / (2 * sqrt_T) - q * S * _norm_cdf(-d1)
                  + r * K * discount * _norm_cdf(-d2)) / 365
 
-    gamma = n_d1 / (S * sigma * sqrt_T)
+    gamma = n_d1 * paid_out ** 2 / (S * sigma * sqrt_T)
     vega  = S * n_d1 * sqrt_T / 100   # per 1% IV
 
     return {
@@ -104,8 +122,54 @@ def nearest_expiry(exps, target=45):
     return min(exps, key=lambda e: abs(dte(e) - target)) if exps else None
 
 
-def atm_iv(chain, spot):
-    """Average IV of the calls and puts closest to the current price, or None"""
+def quoted(chain, kind) -> dict:
+    """{strike: (bid, ask)} for the options someone is really bidding on"""
+    side = chain.calls if kind == "CALL" else chain.puts
+    if not {"strike", "bid", "ask"}.issubset(side.columns):
+        return {}
+    return {float(k): (float(b), float(a)) for k, b, a in zip(side["strike"], side["bid"], side["ask"]) if 0 < b <= a}
+
+
+def implied_vol(price, S, K, T, r, q, kind):
+    """The volatility that gives this price, or None if no volatility does"""
+    low, high = 0.01, 5.0
+    value = lambda v: bs_price(S, K, T, r, v, kind, q)
+    if T <= 0 or not value(low) < price < value(high):
+        return None
+    for _ in range(40):
+        mid = (low + high) / 2
+        low, high = (mid, high) if value(mid) < price else (low, mid)
+    return mid
+
+
+def carry(chain, spot, years, r):
+    """The dividend yield the market expects until then, from the gap between calls and puts at the
+    same strike. 0 if there aren't enough quotes.
+    """
+    calls, puts = quoted(chain, "CALL"), quoted(chain, "PUT")
+    both = sorted(set(calls) & set(puts), key=lambda k: abs(k - spot))[:4]
+    if years <= 0 or not both or abs(both[0] / spot - 1) > 0.05:
+        return 0.0
+    gaps = sorted(sum(calls[k]) / 2 - sum(puts[k]) / 2 + k * math.exp(-r * years) for k in both)
+    left = (gaps[(len(gaps) - 1) // 2] + gaps[len(gaps) // 2]) / 2 / spot
+    q = -math.log(left) / years if left > 0 else 0.0
+    return q if -0.5 < q < 0.5 else 0.0          # past this it's bad quotes, not dividends
+
+
+def atm_iv(chain, spot, years=0.0, r=RISK_FREE_RATE):
+    """Average IV of the calls and puts closest to the current price, or None.
+
+    Worked out from the bid and ask when there are any, because Yahoo's own IV ignores dividends
+    and can be from an old trade.
+    """
+    if years > 0:
+        q, found = carry(chain, spot, years, r), []
+        for kind in ("CALL", "PUT"):
+            near = sorted(quoted(chain, kind).items(), key=lambda x: abs(x[0] - spot))[:2]
+            found += [implied_vol((b + a) / 2, spot, k, years, r, q, kind) for k, (b, a) in near if abs(k / spot - 1) < 0.1]
+        found = [v for v in found if v]
+        if len(found) >= 2:
+            return sum(found) / len(found)
     rows = pd.concat([chain.calls, chain.puts])[["strike", "impliedVolatility"]].dropna()
     rows = rows[rows["impliedVolatility"] > 0.01]         # Yahoo puts 0.00001 when it has no IV
     if rows.empty:
@@ -136,17 +200,17 @@ def _sign(leg):
     return leg["qty"] if leg["action"] == "BUY" else -leg["qty"]
 
 
-def _leg_value(leg, price, years_left, iv):
+def _leg_value(leg, price, years_left, iv, r=RISK_FREE_RATE, q=0.0):
     """Value per share at this stock price, with this much time left on the leg"""
     call = leg["type"] == "CALL"
     if years_left <= 0:
         return max(0.0, price - leg["strike"]) if call else max(0.0, leg["strike"] - price)
     if price <= 0:
-        return 0.0 if call else leg["strike"] * math.exp(-RISK_FREE_RATE * years_left)
-    return bs_greeks(price, leg["strike"], years_left, RISK_FREE_RATE, iv, leg["type"])["price"]
+        return 0.0 if call else leg["strike"] * math.exp(-r * years_left)
+    return bs_price(price, leg["strike"], years_left, r, leg.get("iv") or iv, leg["type"], q)
 
 
-def payoff(legs, spot, iv) -> dict:
+def payoff(legs, spot, iv, r=RISK_FREE_RATE, q=0.0) -> dict:
     """Profit in dollars when the first leg expires, for one contract of each leg.
 
     legs need action, type, strike, qty, price and expiry. If every leg expires
@@ -158,7 +222,7 @@ def payoff(legs, spot, iv) -> dict:
     cost = sum(_sign(leg) * leg["price"] for leg in legs)
 
     def pnl(s):
-        return (sum(_sign(leg) * _leg_value(leg, s, t, iv) for leg, t in zip(legs, left)) - cost) * 100
+        return (sum(_sign(leg) * _leg_value(leg, s, t, iv, r, q) for leg, t in zip(legs, left)) - cost) * 100
 
     strikes = sorted({leg["strike"] for leg in legs})
     # Past the last strike every call moves dollar for dollar with the stock
@@ -270,28 +334,73 @@ def pick_expiries(sid, exps, target, dte_min=None, dte_max=None):
     return (near, far) if near and far else (None, None)
 
 
-def build_trade(strategy, spot, iv, exps, trend="consolidating", dte_min=None, dte_max=None):
+def _listed(legs, chains) -> bool:
+    """Moves each leg to a strike that exists, with a quote if possible. Legs that are meant to share
+    a strike still do. False if the chain has nothing for them.
+    """
+    for target in {leg["strike"] for leg in legs}:
+        group = [leg for leg in legs if leg["strike"] == target]
+        sides = [chains[leg["expiry"]].calls if leg["type"] == "CALL" else chains[leg["expiry"]].puts for leg in group]
+        live = set.intersection(*(set(quoted(chains[leg["expiry"]], leg["type"])) for leg in group))
+        strikes = live or set.intersection(*({float(k) for k in side["strike"]} for side in sides))
+        if not strikes:
+            return False
+        for leg in group:
+            leg["target"] = min(strikes, key=lambda k: (abs(k - target), k))
+    for leg in legs:
+        leg["strike"] = leg.pop("target")
+    return True
+
+
+def build_trade(strategy, spot, iv, exps, trend="consolidating", dte_min=None, dte_max=None, chains=None, r=RISK_FREE_RATE,
+                use_quotes=True):
     """Picks expirations and strikes for a strategy, or None if nothing fits.
 
-    credit_debit is positive for a credit and negative for a debit.
+    credit_debit is positive for a credit and negative for a debit. chains is {expiration: chain}.
+    Without it the strikes are guesses and the prices come from the model.
     """
     sid = strategy["id"]
     near, far = pick_expiries(sid, exps, strategy.get("dte_entry", 45), dte_min, dte_max)
     if not far or not iv or iv <= 0:
         return None
-    legs = _legs(sid, lambda pct: _round_strike(spot * pct, spot), spot, trend, near, far)
+    real = bool(chains) and near in chains and far in chains
+    legs = _legs(sid, (lambda pct: spot * pct) if real else (lambda pct: _round_strike(spot * pct, spot)), spot, trend, near, far)
+    if real and not _listed(legs, chains):
+        return None
+    q = {e: carry(chains[e], spot, dte(e) / 365, r) if real else 0.0 for e in {near, far}}
     for leg in legs:
-        leg["price"] = bs_greeks(spot, leg["strike"], dte(leg["expiry"]) / 365, RISK_FREE_RATE, iv, leg["type"])["price"]
+        years, leg["quoted"] = dte(leg["expiry"]) / 365, False
+        leg["price"] = bs_price(spot, leg["strike"], years, r, iv, leg["type"], q[leg["expiry"]])
+        bid_ask = quoted(chains[leg["expiry"]], leg["type"]).get(leg["strike"]) if real and use_quotes else None
+        if bid_ask:
+            leg.update(bid=bid_ask[0], ask=bid_ask[1], price=round(sum(bid_ask) / 2, 4), quoted=True)
+            leg["iv"] = implied_vol(leg["price"], spot, leg["strike"], years, r, q[leg["expiry"]], leg["type"])
     if len({(leg["type"], leg["strike"], leg["expiry"]) for leg in legs}) < len(legs):
         return None                      # two legs rounded to the same strike, so it's not this strategy
     cost = sum(_sign(leg) * leg["price"] for leg in legs)
+    result = payoff(legs, spot, iv, r, q[far])
+    if 0 in (result["max_gain"], result["max_loss"]) and any(leg["quoted"] for leg in legs):
+        # No real trade is free money or a sure loss, so these quotes are too old or too wide to use
+        return build_trade(strategy, spot, iv, exps, trend, dte_min, dte_max, chains, r, use_quotes=False)
     return {
         "expiry": near, "dte": dte(near), "long_expiry": far, "long_dte": dte(far), "legs": legs,
         "credit_debit": round(-cost * 100, 2) or 0.0,
         "profit_target_pct": strategy.get("profit_target_pct", 50),
-        "pricing_note": "Prices are model estimates. Check the real bid and ask before trading.",
-        **payoff(legs, spot, iv),
+        "quoted": all(leg["quoted"] for leg in legs), "pricing_note": _pricing_note(legs),
+        **result,
     }
+
+
+def _pricing_note(legs) -> str:
+    n = sum(leg["quoted"] for leg in legs)
+    if not n:
+        return "Prices are model estimates. Check the real bid and ask before trading."
+    note = "Prices are halfway between the last bid and ask. Expect to do a little worse."
+    if n < len(legs):
+        note += " Legs without a quote are model estimates."
+    if any(leg["quoted"] and leg["ask"] - leg["bid"] > 0.25 * leg["price"] for leg in legs):
+        note += " At least one leg has a wide gap between bid and ask, so getting in and out costs a lot."
+    return note
 
 
 # Score a ticker
@@ -300,7 +409,7 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
 
     overrides can change ivr_min, ivr_max, rsi_signal, iv_regime and
     trend_requirement, plus dte_min, dte_max and take_profit for the trade.
-    data is {closes, expirations, iv} from gather().
+    data is {closes, expirations, iv, chains, rate} from gather().
     """
     overrides = dict(overrides or {})
     dte_min, dte_max = overrides.pop("dte_min", None), overrides.pop("dte_max", None)
@@ -315,7 +424,7 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
     spot = float(closes.iloc[-1])
     iv, exps = data["iv"], data["expirations"] or []
     ivr = iv_level(iv, closes)
-    rsi = compute_rsi(closes)
+    rsi = ind.last_value(ind.wilder_rsi(closes), 50.0)            # the same RSI as everywhere else
     reasons = []
     score_pts = 0   # out of 100
 
@@ -351,7 +460,7 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
     if rsi_signal == 'oversold':
         if rsi < 35:
             score_pts += 25
-            reasons.append(f'RSI {rsi:.1f} oversold — favorable for strategy')
+            reasons.append(f'RSI {rsi:.1f} oversold, which this strategy looks for')
         elif rsi < 45:
             score_pts += 13
             reasons.append(f'RSI {rsi:.1f} slightly oversold')
@@ -360,7 +469,7 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
     elif rsi_signal == 'overbought':
         if rsi > 65:
             score_pts += 25
-            reasons.append(f'RSI {rsi:.1f} overbought — favorable for strategy')
+            reasons.append(f'RSI {rsi:.1f} overbought, which this strategy looks for')
         elif rsi > 55:
             score_pts += 13
             reasons.append(f'RSI {rsi:.1f} slightly overbought')
@@ -414,10 +523,10 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
     elif ivr is not None:
         if iv_regime == 'high' and ivr >= 50:
             score_pts += 20
-            reasons.append('IV is high for this stock — premium selling conditions')
+            reasons.append('IV is high for this stock, so its options cost more than usual')
         elif iv_regime == 'low' and ivr < 40:
             score_pts += 20
-            reasons.append('IV is low for this stock — premium buying conditions')
+            reasons.append('IV is low for this stock, so its options cost less than usual')
         elif iv_regime == 'high' and ivr < 50:
             reasons.append(f'IV too low (level {ivr:.0f}) — strategy wants elevated IV')
         elif iv_regime == 'low' and ivr >= 40:
@@ -432,7 +541,8 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
     else:
         signal = 'AVOID'
 
-    trade = build_trade(strategy, spot, iv, exps, trend, dte_min, dte_max)
+    trade = build_trade(strategy, spot, iv, exps, trend, dte_min, dte_max, data.get("chains"),
+                        data.get("rate", RISK_FREE_RATE))
     note = None
     if trade is None:
         if not exps:
@@ -456,9 +566,9 @@ def score_ticker(symbol, strategy_id, overrides=None, data=None):
     }
 
 
-def gather(tickers) -> dict:
-    """Prices, expirations and IV for each ticker. IV comes from the expiration closest to
-    30 days, since the nearest one swings around too much.
+def gather(tickers, strategy_id=None, dte_min=None, dte_max=None) -> dict:
+    """Prices, expirations, IV and the option chains the strategy needs, for each ticker. IV comes from
+    the expiration closest to 30 days, since the nearest one swings around too much.
     """
     bars = market.daily_many(tickers, "2y")
     out = {}
@@ -467,19 +577,25 @@ def gather(tickers) -> dict:
             out[sym] = {"closes": bars[sym].value["Close"], "expirations": None, "iv": None}
     exps = market.expirations_many(list(out))
     wanted = {s: nearest_expiry([e for e in (exps.get(s) or []) if dte(e) >= 7] or exps.get(s), 30) for s in out}
-    chains = market.chains_many([(s, e) for s, e in wanted.items() if e])
+    need = {s: set() for s in out}
+    if strategy_id:
+        for s in out:
+            near, far = pick_expiries(strategy_id, exps.get(s) or [], STRATEGY_CONFIGS[strategy_id]["dte_entry"], dte_min, dte_max)
+            need[s] = {near, far} - {None}
+    chains = market.chains_many([(s, e) for s in out for e in sorted({wanted[s], *need[s]} - {None})])
+    rate = market.risk_free(RISK_FREE_RATE) if chains else RISK_FREE_RATE
     for s, d in out.items():
-        d["expirations"] = exps.get(s)
-        chain = chains.get((s, wanted[s]))
+        d.update(expirations=exps.get(s), rate=rate, chains={e: c for (t, e), c in chains.items() if t == s})
+        chain = d["chains"].get(wanted[s])
         if chain is not None:
-            d["iv"] = atm_iv(chain, float(d["closes"].iloc[-1]))
+            d["iv"] = atm_iv(chain, float(d["closes"].iloc[-1]), dte(wanted[s]) / 365, rate)
     return out
 
 
 # Used by the routes
 def recommend_for_strategy(strategy_id, tickers, overrides=None):
     """Scores every ticker, highest confidence first and AVOID last"""
-    data = gather(tickers)
+    data = gather(tickers, strategy_id, *((overrides or {}).get(k) for k in ("dte_min", "dte_max")))
     results = [r for r in (score_ticker(s, strategy_id, overrides, data.get(s)) for s in tickers) if r]
     order = {'OPEN': 0, 'MONITOR': 1, 'AVOID': 2}
     results.sort(key=lambda x: (order[x['signal']], -x['confidence']))

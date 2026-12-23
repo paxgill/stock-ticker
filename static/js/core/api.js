@@ -29,7 +29,12 @@ async function request(method, url, { body, timeout = 90000, raw = false } = {})
   try {
     let res;
     try {
-      res = await fetch(url, {
+      // theme.js already asked for a few of these. Each is used once.
+      const early = method === 'GET' && window.early?.[url];
+      if (early) delete window.early[url];
+      // They have no time limit of their own
+      const late = early && new Promise((_, no) => { ctl.signal.addEventListener('abort', no); });
+      res = (early && await Promise.race([early, late])) || await fetch(url, {
         method, headers, signal: ctl.signal, credentials: 'same-origin',
         body: body === undefined ? undefined : JSON.stringify(body),
       });

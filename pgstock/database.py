@@ -42,11 +42,9 @@ def upsert(model, rows: list, keys: list):
         return
     dialect = postgresql if db.engine.dialect.name == "postgresql" else sqlite
     changed = [c for c in rows[0] if c not in keys]
-    size = 900 // len(rows[0])           # SQLite allows a limited number of values per statement
-    for i in range(0, len(rows), size):
-        stmt = dialect.insert(model).values(rows[i:i + size])
-        db.session.execute(stmt.on_conflict_do_update(
-            index_elements=keys, set_={c: stmt.excluded[c] for c in changed}))
+    stmt = dialect.insert(model.__table__)
+    db.session.connection().execute(stmt.on_conflict_do_update(
+        index_elements=keys, set_={c: stmt.excluded[c] for c in changed}), rows)
     db.session.commit()
 
 

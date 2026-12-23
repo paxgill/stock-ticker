@@ -65,14 +65,17 @@ export function on(type, map) {
   for (const [name, fn] of Object.entries(map)) handlers[type].set(name, fn);
 }
 
+// Called when nothing handles an action yet, because its code may still be loading
+let missing = null;
+export const onMissing = (fn) => { missing = fn; };
+
 for (const type of Object.keys(handlers)) {
   document.addEventListener(type, (e) => {
     const el = e.target.closest?.(`[data-${type}]`);
     if (!el) return;
-    const fn = handlers[type].get(el.dataset[type]);
-    if (!fn) return;
+    const name = el.dataset[type], fn = handlers[type].get(name);
     if (type === 'submit') e.preventDefault();
-    fn(el, e);
+    if (fn) fn(el, e); else missing?.().then(() => handlers[type].get(name)?.(el, e), () => {});
   });
 }
 

@@ -31,7 +31,11 @@ bp = Blueprint("system", __name__)
 
 @bp.get("/")
 def index():
-    return current_app.send_static_file("index.html")
+    page, allowed = current_app.extensions["assets"].index()
+    if current_app.config["APP_PASSWORD"] and not web.logged_in(current_app):
+        page = page.replace("<html ", "<html data-locked ", 1)        # so it doesn't ask for data yet
+    return Response(page, mimetype="text/html", headers={
+        "Cache-Control": "no-cache", "Content-Security-Policy": f"{web.CSP}; script-src-elem 'self' {allowed}"})
 
 
 @bp.get("/api/health")

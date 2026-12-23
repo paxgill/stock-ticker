@@ -22,6 +22,7 @@ FMP_BASE = "https://financialmodelingprep.com/stable"
 SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_DATA = "https://data.sec.gov"
 PERIODS = 12              # quarters to keep
+TOO_OLD = 230             # days since the last quarter ended, after which another source gets a try
 
 
 # FMP. The free plan covers few symbols, so a miss is normal.
@@ -100,7 +101,7 @@ def chart_fundamentals(symbol: str) -> dict:
     """The fundamentals panel under the chart. data_source says who actually answered."""
     info = market.info(symbol)
     out = {
-        "long_name": info.get("longName"), "sector": info.get("sector"), "market_cap": _num(info.get("marketCap")),
+        "long_name": info.get("longName"), "currency": info.get("currency") or "USD", "sector": info.get("sector"), "market_cap": _num(info.get("marketCap")),
         "beta": _num(info.get("beta")), "52w_high": _num(info.get("fiftyTwoWeekHigh")),
         "52w_low": _num(info.get("fiftyTwoWeekLow")), "dividend_yield": dividend_yield(info),
         "forward_pe": _num(info.get("forwardPE")), "trailing_pe": _num(info.get("trailingPE")),
@@ -150,32 +151,57 @@ def _cik(symbol: str):
     return f"{cik:010d}" if cik else ""
 
 
-REVENUE = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet",
-           "RevenueFromContractWithCustomerIncludingAssessedTax", "RevenuesNetOfInterestExpense")
-NET_INCOME = ("NetIncomeLoss", "ProfitLoss")
+# Banks report revenue after interest costs. For everyone else, sales to customers can be only part of
+# the total (Berkshire's insurance, Circle's interest), so the biggest of these is the total.
+BANK_REVENUE = ("RevenuesNetOfInterestExpense",)
+REVENUE = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet")
+OTHER_REVENUE = ("RevenueFromContractWithCustomerIncludingAssessedTax", "RevenuesExcludingInterestAndDividends")
+# The first is what belongs to shareholders. ProfitLoss also has the part that belongs to others.
+NET_INCOME = ("NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss")
 OPERATING_CASH = ("NetCashProvidedByUsedInOperatingActivities",
                   "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations")
 CAPEX = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets")
 GROSS_PROFIT, OPERATING_INCOME = ("GrossProfit",), ("OperatingIncomeLoss",)
 
 
-def _facts(gaap: dict, tags) -> dict:
-    """{(start, end): value} for the first tag with data, filling gaps from the others.
+def _facts(gaap: dict, tag: str) -> dict:
+    """{(start, end): value}. Companies refile old numbers, so the newest filing wins."""
+    best = {}
+    for row in ((gaap.get(tag) or {}).get("units") or {}).get("USD") or []:
+        if not (row.get("start") and row.get("end")) or _num(row.get("val")) is None:
+            continue
+        # Proxy statements repeat the year's profit for the pay table, by another definition or in thousands
+        if "14A" in str(row.get("form")) or "14C" in str(row.get("form")):
+            continue
+        key = (row["start"], row["end"])
+        if key not in best or str(row.get("filed")) >= best[key][0]:
+            best[key] = (str(row.get("filed")), float(row["val"]))
+    return {key: value for key, (_, value) in best.items()}
 
-    Companies refile old numbers, so the newest filing wins.
+
+def _first(gaap: dict, tags) -> dict:
+    """Quarters from the first tag that has them, filling gaps from the others. Each tag is split into
+    quarters on its own, so a year from one is never compared with quarters from another.
     """
     out = {}
     for tag in tags:
-        best = {}
-        for row in ((gaap.get(tag) or {}).get("units") or {}).get("USD") or []:
-            if not (row.get("start") and row.get("end")) or _num(row.get("val")) is None:
-                continue
-            key = (row["start"], row["end"])
-            if key not in best or str(row.get("filed")) >= best[key][0]:
-                best[key] = (str(row.get("filed")), float(row["val"]))
-        for key, (_, value) in best.items():
-            out.setdefault(key, value)
+        for end, value in quarterly(_facts(gaap, tag)).items():
+            out.setdefault(end, value)
     return out
+
+
+def sec_quarters(gaap: dict) -> dict:
+    """{name: {quarter end: value}} for every number we show"""
+    revenue = _first(gaap, BANK_REVENUE)
+    totals: dict = {}
+    for tag in REVENUE:
+        for end, value in quarterly(_facts(gaap, tag)).items():
+            totals[end] = max(value, totals.get(end, value))
+    for more in (totals, _first(gaap, OTHER_REVENUE)):
+        for end, value in more.items():
+            revenue.setdefault(end, value)
+    return {"revenue": dict(sorted(revenue.items())), "net": _first(gaap, NET_INCOME), "cash": _first(gaap, OPERATING_CASH),
+            "capex": _first(gaap, CAPEX), "gross": _first(gaap, GROSS_PROFIT), "operating": _first(gaap, OPERATING_INCOME)}
 
 
 def quarterly(facts: dict) -> dict:
@@ -225,9 +251,10 @@ def _margins(revenue: dict, parts: dict) -> dict:
             if len(ends) == 4 and total > 0 and all(e in v for e in ends) else None for name, v in parts.items()}
 
 
-def _package(source, revenue, net, fcf, gross, operating) -> dict:
+def _package(source, revenue, net, fcf, gross, operating, currency="USD") -> dict:
+    revenue = {e: v for e, v in revenue.items() if v >= 0}         # Yahoo sometimes has impossible sales
     ends = sorted(set(revenue) | set(net))
-    return {"source": source, "as_of": ends[-1] if ends else None, "revenue": series(revenue),
+    return {"source": source, "currency": currency, "as_of": ends[-1] if ends else None, "revenue": series(revenue),
             "net_income": series(net), "fcf": series(fcf),
             "margins": _margins(revenue, {"gross": gross, "operating": operating, "net": net, "fcf": fcf}),
             "reason": None}
@@ -239,9 +266,7 @@ def _from_sec(symbol):
     cik = _cik(symbol)
     raw = _sec_get(f"{SEC_DATA}/api/xbrl/companyfacts/CIK{cik}.json") if cik else None
     gaap = ((raw or {}).get("facts") or {}).get("us-gaap") or {}
-    q = {name: quarterly(_facts(gaap, tags)) for name, tags in
-         dict(revenue=REVENUE, net=NET_INCOME, cash=OPERATING_CASH, capex=CAPEX, gross=GROSS_PROFIT,
-              operating=OPERATING_INCOME).items()}
+    q = sec_quarters(gaap)
     if not q["revenue"] and not q["net"]:
         return None
     fcf = {e: v - q["capex"][e] for e, v in q["cash"].items() if e in q["capex"]}
@@ -273,19 +298,26 @@ def _from_yahoo(symbol):
         return {}
     income, cash = tables["income"], tables["cash"]
     out = _package("yfinance", pick(income, "Total Revenue", "Operating Revenue"), pick(income, "Net Income"),
-                   pick(cash, "Free Cash Flow"), pick(income, "Gross Profit"), pick(income, "Operating Income"))
+                   pick(cash, "Free Cash Flow"), pick(income, "Gross Profit"), pick(income, "Operating Income"),
+                   market.info(symbol).get("financialCurrency") or "USD")
     return out if out["revenue"] or out["net_income"] else None
 
 
 def fundamentals(symbol: str) -> dict:
-    cached = cache_get(symbol, "fundamentals", 24)
+    cached = cache_get(symbol, "fundamentals2", 24)          # the 2 leaves behind numbers saved before a fix
     if cached:
         return cached
+    old = None
     for load in (_from_sec, _from_fmp, _from_yahoo):
         out = load(symbol)
+        # Foreign companies can stop filing quarters with the SEC, so its newest one may be years old
+        if out and (market.today_et() - date.fromisoformat(out["as_of"])).days > TOO_OLD:
+            old, out = old or out, None
         if out:
-            cache_set(symbol, "fundamentals", out)
+            cache_set(symbol, "fundamentals2", out)
             return out
+    if old:
+        return old
     state = market.provider.snapshot()
     reason = market.provider.trouble() if state["provider"] != "ok" else (
         "No quarterly statements found. Funds and many foreign companies don't have them.")

@@ -183,6 +183,18 @@ def _chart(symbol, params):
     today = market_date()
     header_price = _late_close.get((symbol, today), float(full.iloc[-1]))
     header_day = today if symbol == "LATE" else full.index[-1].date()
+    before = float(full[full.index < pd.Timestamp(header_day)].iloc[-1])
+    gap = state.get("gap")
+    if gap and symbol in gap["symbols"]:
+        if interval in ("1h", "60m"):
+            if gap.get("no_hours"):
+                raise ConnectionError("no hourly bars")
+        elif gap["how"] == "gone":              # as Yahoo did on 23 December 2026
+            keep = [i for i, d in enumerate(df.index) if d.date() != gap["day"]]
+            df, stamps = df.iloc[keep], [stamps[i] for i in keep]
+        else:
+            df = df.copy()
+            df.loc[pd.Timestamp(gap["day"])] = float("nan")
     period = {"timezone": "EST", "start": _stamp(today), "end": _stamp(today, 16, 0),
               "gmtoffset": -18000}
     meta = {
@@ -190,7 +202,8 @@ def _chart(symbol, params):
         "instrumentType": "ETF" if symbol in ETFS else "EQUITY", "firstTradeDate": 345479400,
         "regularMarketTime": _stamp(header_day, 16, 0), "hasPrePostMarketData": True,
         "gmtoffset": -18000, "timezone": "EST", "exchangeTimezoneName": "America/New_York",
-        "regularMarketPrice": header_price, "chartPreviousClose": float(full.iloc[-2]),
+        "regularMarketPrice": header_price, "regularMarketChangePercent": round((header_price / before - 1) * 100, 3),
+        "fulldayPrice": state.get("late", {}).get(symbol, header_price), "chartPreviousClose": float(full.iloc[-2]),
         "previousClose": float(full.iloc[-2]), "scale": 3, "priceHint": 2,
         "currentTradingPeriod": {"pre": period, "regular": period, "post": period},
         "tradingPeriods": [[period]], "dataGranularity": interval, "range": params.get("range", ""),
@@ -267,7 +280,8 @@ def _summary(symbol, params):
             "earningsDate": [when], "isEarningsDateEstimate": False,
             "earningsAverage": 1.5, "earningsLow": 1.2, "earningsHigh": 1.9,
             "revenueAverage": 9e10, "revenueLow": 8e10, "revenueHigh": 1e11}}
-        return {"quoteSummary": {"result": [out], "error": None}}
+        if "summaryDetail" not in params["modules"]:
+            return {"quoteSummary": {"result": [out], "error": None}}
     etf = symbol in ETFS
     out.update({
         "assetProfile": {} if etf else {"sector": SECTORS.get(symbol, "Technology"),
@@ -284,19 +298,42 @@ def _summary(symbol, params):
     return {"quoteSummary": {"result": [out], "error": None}}
 
 
-def _quote(symbol):
-    if symbol.startswith("ZZ"):
-        return {"quoteResponse": {"result": [], "error": None}}
+def _spark(params):
+    symbols = params["symbols"].upper().split(",")
+    if len(symbols) > 20:
+        raise ValueError("Number of symbols needs to be less than or equal to 20")
+    rows = []
+    for s in symbols:
+        if s.startswith("ZZ"):
+            continue
+        chart = _chart(s, params)["chart"]["result"][0]
+        rows.append({"symbol": s, "response": [{"meta": chart["meta"], "timestamp": chart["timestamp"], "indicators": {
+            "quote": [{"close": chart["indicators"]["quote"][0]["close"]}]}}]})
+    return {"spark": {"result": rows, "error": None}}
+
+
+def _quote(symbols):
+    rows = [_quote_row(s) for s in symbols.split(",") if not s.startswith("ZZ")]
+    return {"quoteResponse": {"error": None, "result": rows}}
+
+
+def _quote_row(symbol):
     p = prices(symbol).dropna()
-    last = float(p["close"].iloc[-1])
-    return {"quoteResponse": {"error": None, "result": [{
+    last, day = float(p["close"].iloc[-1]), p.index[-1].date()
+    if symbol == "LATE":
+        last, day = _late_close[(symbol, market_date())], market_date()
+    bar = prices(symbol).loc[pd.Timestamp(day)]
+    return {
+        "exchangeTimezoneName": "America/New_York", "regularMarketTime": _stamp(day, 16, 0),
+        "regularMarketOpen": float(bar["open"]), "regularMarketDayHigh": float(bar["high"]),
+        "regularMarketDayLow": float(bar["low"]), "regularMarketVolume": float(bar["volume"]),
         "symbol": symbol, "longName": NAMES.get(symbol, f"{symbol} Inc."), "regularMarketPrice": last,
-        "regularMarketPreviousClose": float(p["close"].iloc[-2]), "marketState": "POST",
+        "regularMarketPreviousClose": float(p["close"][p.index < pd.Timestamp(day)].iloc[-1]), "marketState": "POST",
         "postMarketPrice": round(last * 1.004, 2), "postMarketChangePercent": 0.4,
         "preMarketPrice": round(last * 0.997, 2), "preMarketChangePercent": -0.3,
         "fiftyTwoWeekHigh": float(p["high"].tail(252).max()),
         "fiftyTwoWeekLow": float(p["low"].tail(252).min()),
-        "dividendYield": 0.44, "dividendRate": round(last * 0.0044, 4)}]}}   # a percent, unlike summaryDetail
+        "dividendYield": 0.44, "dividendRate": round(last * 0.0044, 4)}   # a percent, unlike summaryDetail
 
 
 def _timeseries(symbol, params):
@@ -339,6 +376,8 @@ def _answer(url, params=None):
         return _summary(symbol, params)
     if path.endswith("/finance/quote"):
         return _quote(params["symbols"].upper())
+    if path.endswith("/finance/spark"):
+        return _spark(params)
     if "timeseries" in path:
         return _timeseries(symbol, params)
     raise AssertionError(f"fake Yahoo has no answer for {url}")

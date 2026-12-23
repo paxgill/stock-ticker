@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 
-import pandas as pd
+import numpy as np
 
 HORIZONS = [1, 5, 10, 20]          # trading days: 1 day, 1 week, 2 weeks, 1 month
 LOW_SAMPLE = 20                    # fewer samples than this is noisy
@@ -114,12 +114,21 @@ def hit_rate(values: list, horizon: int = 1, tickers: int = 1) -> dict:
 
 # Information coefficient
 def _spearman(scores, rets):
-    df = pd.DataFrame({"s": scores, "r": rets}, dtype=float).dropna()
-    if len(df) < 2 or df["s"].nunique() < 2 or df["r"].nunique() < 2:
-        return None, len(df)
+    both = np.array([scores, rets], dtype=float)
+    both = both[:, ~np.isnan(both).any(axis=0)]
+    n = both.shape[1]
+    if n < 2 or (both.min(axis=1) == both.max(axis=1)).any():
+        return None, n
     # Pearson on the ranks is the same thing, saves needing scipy
-    ic = df["s"].rank().corr(df["r"].rank())
-    return (None if pd.isna(ic) else float(ic)), len(df)
+    a, b = _ranks(both[0]), _ranks(both[1])
+    a, b = a - a.mean(), b - b.mean()
+    return float((a @ b) / math.sqrt((a @ a) * (b @ b))), n
+
+
+def _ranks(x):
+    """1 for the smallest. Equal values share the average of their places."""
+    _, place, times = np.unique(x, return_inverse=True, return_counts=True)
+    return (np.cumsum(times) - (times - 1) / 2)[place]
 
 
 def rank_ic(scores: list, rets: list, horizon: int = 1) -> dict:

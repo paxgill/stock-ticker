@@ -10,8 +10,43 @@ YEAR = 252
 MIN_DAYS = 60
 
 
-def portfolio_risk(values: dict, bars: dict, spy, sectors: dict) -> dict:
-    """values is {symbol: dollars}, bars is {symbol: daily bars}. Weights and risk are in percent."""
+FAR_APART = 4             # hours between two closes before the same date stops meaning the same news
+ASYNC_NOTE = ("Some of these markets close hours apart, so news in one shows up in the other a day later. "
+              "Those pairs also count the following day, which makes them rougher estimates.")
+
+
+def _lagged_cov(x, y, x_closes, y_closes) -> float:
+    """Covariance of two return series. If one market closes much earlier, its reaction to the other's
+    news comes the next day, so that day is added (Scholes and Williams, 1977).
+    """
+    cov = float(np.cov(x, y, ddof=1)[0, 1])
+    if x_closes is None or y_closes is None or abs(x_closes - y_closes) < FAR_APART:
+        return cov
+    early, late = (x, y) if x_closes < y_closes else (y, x)
+    return cov + float(np.cov(early[1:], late[:-1], ddof=1)[0, 1])
+
+
+def correlations(returns: pd.DataFrame, hours: dict | None = None):
+    """(correlation table, whether any pair had to be corrected). hours is {symbol: closing hour in UTC}."""
+    corr, hours, shifted = returns.corr(), hours or {}, False
+    names, sd = list(returns.columns), returns.std().to_numpy()
+    for i, a in enumerate(names):
+        for j, b in enumerate(names[:i]):
+            x, y = hours.get(a), hours.get(b)
+            if x is None or y is None or abs(x - y) < FAR_APART or not sd[i] * sd[j] > 0:
+                continue
+            v = _lagged_cov(returns[a].to_numpy(), returns[b].to_numpy(), x, y) / (sd[i] * sd[j])
+            corr.iloc[i, j] = corr.iloc[j, i] = max(-1.0, min(1.0, v))
+            shifted = True
+    return corr, shifted
+
+
+def portfolio_risk(values: dict, bars: dict, spy, sectors: dict, hours: dict | None = None) -> dict:
+    """values is {symbol: dollars}, bars is {symbol: daily bars}. Weights and risk are in percent.
+
+    hours is {symbol: closing hour in UTC}, with SPY's too, for holdings in other countries.
+    """
+    hours = hours or {}
     known = {s: v for s, v in values.items() if v > 0 and s in bars}
     missing = sorted(set(values) - set(known))
     out = {"value": round(sum(known.values()), 2), "beta": None, "volatility": None, "var_95_1d": None,
@@ -55,7 +90,11 @@ def portfolio_risk(values: dict, bars: dict, spy, sectors: dict) -> dict:
     curve = np.cumprod(np.r_[1.0, 1 + port])
     out["drawdown_1y"] = round(-float((curve / np.maximum.accumulate(curve) - 1).min()) * 100, 2)
     if len(names) > 1:
-        corr = returns.corr().to_numpy()
+        corr, shifted = correlations(returns, hours)
+        corr = corr.to_numpy()
+        if shifted:
+            out["warnings"].append("Some holdings trade in markets that close hours apart. Beta and correlation allow "
+                                   "for that. Volatility and the bad-day estimate don't, so they read a bit low.")
         out["correlation_avg"] = round(float(np.nanmean(corr[np.triu_indices(len(names), 1)])), 2)
 
     betas = [None] * len(names)
@@ -63,7 +102,7 @@ def portfolio_risk(values: dict, bars: dict, spy, sectors: dict) -> dict:
         both = closes.join(spy["Close"].rename("__spy__"), how="inner").dropna().pct_change().dropna().tail(YEAR)
         m = both["__spy__"].to_numpy()
         if len(m) >= MIN_DAYS and m.var() > 0:
-            betas = [float(np.cov(both[s].to_numpy(), m, ddof=1)[0, 1] / m.var(ddof=1)) for s in names]
+            betas = [_lagged_cov(both[s].to_numpy(), m, hours.get(s), hours.get("SPY")) / m.var(ddof=1) for s in names]
             out["beta"] = round(float(np.dot(w, betas)), 2)
     if out["beta"] is None:
         out["warnings"].append("Couldn't get SPY prices, so there is no beta.")

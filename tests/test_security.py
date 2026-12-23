@@ -1,6 +1,8 @@
 import socket
+import threading
 
 import pytest
+from flask import jsonify
 
 from pgstock import alerts, web
 from pgstock.validate import ApiError
@@ -69,6 +71,32 @@ def test_password(locked):
     assert locked.get("/api/watchlist").status_code == 200
     assert locked.get("/api/session").json["authenticated"] is True
     locked.post("/api/logout")
+    assert locked.get("/api/watchlist").status_code == 401
+
+
+def test_late_answer_does_not_undo_a_logout(locked, monkeypatch):
+    """A request that was still running during a logout used to send the login cookie again"""
+    started, go = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        go.wait(10)
+        return jsonify([])
+    monkeypatch.setitem(locked.application.view_functions, "watchlist.get_watchlist", slow)
+    r = locked.post("/api/login", json={"password": "hunter2"})
+    cookie = r.headers["Set-Cookie"].split(";")[0]
+    late = []
+    t = threading.Thread(target=lambda: late.append(locked.application.test_client(use_cookies=False)
+                                                    .get("/api/watchlist", headers={"Cookie": cookie})))
+    t.start()
+    assert started.wait(10)
+    gone = locked.post("/api/logout").headers["Set-Cookie"]
+    go.set()
+    t.join(10)
+    assert "pgstock=;" in gone and late[0].status_code == 200
+    assert "Set-Cookie" not in late[0].headers
+    for h in late[0].headers.getlist("Set-Cookie"):          # what the browser would do with it
+        locked.set_cookie("pgstock", h.split(";")[0].partition("=")[2])
     assert locked.get("/api/watchlist").status_code == 401
 
 

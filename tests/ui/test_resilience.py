@@ -1,6 +1,6 @@
 """Things that go wrong in real use: races, double clicks, redraws, small windows, holidays"""
 import pytest
-from conftest import VIEWS, goto, press, settle
+from conftest import VIEWS, Server, goto, press, settle
 from test_states import OVERFLOW
 
 
@@ -177,3 +177,107 @@ def test_late_option_prices_do_not_cover_another_tab(seeded, open_page, tab, pro
     held[0].continue_()
     page.wait_for_timeout(1500)
     assert page.locator(proof).count(), "the option prices replaced what the user was looking at"
+
+
+def test_saved_prices_show_at_once_with_their_age(seeded, open_page):
+    page = open_page(seeded.url)
+    page.wait_for_selector("[data-card=AAPL] .live")
+    held = []
+
+    def old(route):
+        r = route.fetch()
+        route.fulfill(response=r, json={s: {**q, "age_s": 3 * 3600, "price": 123.45} for s, q in r.json().items()})
+    page.route("**/api/quote/saved", old)
+    page.route("**/api/quote", lambda r: held.append(r))
+    page.reload()
+    page.wait_for_selector("[data-card=AAPL] .live >> text=$123.45")
+    assert page.inner_text("#rail-refresh") == "Prices 3h ago, updating"
+    assert page.evaluate("document.documentElement.dataset.fresh") == "stale"          # grey, like any old price
+    assert page.locator(".notice >> text=alert").count() == 0
+    held[0].continue_()
+    page.wait_for_selector("[data-card=AAPL] .live >> text=$190.00")
+    assert "updating" not in page.inner_text("#rail-refresh")
+    assert page.evaluate("document.documentElement.dataset.fresh") != "stale"
+
+
+def test_prices_that_cannot_be_updated_say_so(seeded, open_page):
+    page = open_page(seeded.url, errors_ok=True)
+    page.wait_for_selector("[data-card=AAPL] .live")
+    page.route("**/api/quote", lambda r: r.abort())
+    page.reload()
+    page.wait_for_selector("#dash-prefix .notice >> text=Could not refresh")
+    assert page.locator("[data-card=AAPL] .live").count() == 1 and "updating" not in page.inner_text("#rail-refresh")
+
+
+def test_only_changed_cards_are_redrawn(seeded, open_page):
+    page = open_page(seeded.url)
+    page.wait_for_selector("[data-card=KO] .sig")
+    page.wait_for_timeout(800)
+    cards = page.evaluate("""async () => { const s = await import('/js/core/state.js');
+        const before = Object.fromEntries([...document.querySelectorAll('[data-card]')].map((c) => [c.dataset.card, c]));
+        document.querySelector('[data-card=KO] [data-click=editTicker]').focus();
+        s.S.quotes.KO.price += 1; s.emit('quotes');
+        const kept = [...document.querySelectorAll('[data-card]')].filter((c) => before[c.dataset.card] === c).map((c) => c.dataset.card);
+        return { kept, focus: document.activeElement.dataset.click + document.activeElement.dataset.sym }; }""")
+    assert "KO" not in cards["kept"] and len(cards["kept"]) == 4 and cards["focus"] == "editTickerKO"
+    page.evaluate("import('/js/core/state.js').then((s) => { s.S.watchlist.reverse(); s.emit('quotes') })")
+    assert page.eval_on_selector_all("[data-card]", "a => a.map((c) => c.dataset.card)") == ["KO", "TSLA", "NVDA", "MSFT", "AAPL"]
+
+
+def test_a_click_before_its_code_has_loaded_still_works(seeded, open_page):
+    held = []
+    page = open_page(seeded.url)
+    page.wait_for_selector("[data-card=AAPL] .live")
+    page.route("**/js/rest.js*", lambda r: held.append(r))
+    page.reload()
+    page.wait_for_selector("[data-card=AAPL] .live")
+    page.click("[data-click=openSettings]")
+    page.click("a[data-tab=heatmap]")
+    page.wait_for_selector("#view-heatmap .state-loading")
+    held[0].continue_()
+    page.wait_for_selector("#settings-dialog[open]")
+    page.wait_for_selector(".tile")
+
+
+def test_strategy_lists_load_after_signing_in(open_page):
+    # The code for the other pages now loads on the login page, where the lists it needs are still locked
+    s = Server("--empty", APP_PASSWORD="ui-test-only")
+    try:
+        page = open_page(s.url, errors_ok=True)
+        page.fill("#login-pw", "ui-test-only")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".setup")
+        page.wait_for_function("async () => { const s = await import('/js/core/state.js'); return s.S.strategyPresets.length && s.S.researchPresets.length }")
+    finally:
+        s.stop()
+
+
+def test_a_file_from_the_old_version_is_not_kept_under_the_new_address(open_page):
+    """In the middle of an update a new page can get an old file. The worker kept that one for good."""
+    s = Server()
+    try:
+        page = open_page(s.url, sw=True)
+        page.evaluate("navigator.serviceWorker.controller || new Promise((ok) => navigator.serviceWorker.addEventListener('controllerchange', ok))")
+        page.wait_for_timeout(500)
+        got = page.evaluate("""async () => {
+            const r = await fetch('/js/refresh.js?v=000000000000'); await r.text();
+            await new Promise((ok) => setTimeout(ok, 500));
+            const c = await caches.open((await caches.keys()).find((k) => k.startsWith('pg-shell')));
+            const all = (await c.keys()).map((k) => k.url).filter((u) => u.includes('/js/refresh.js'));
+            return [r.ok, all.length, all.some((u) => u.includes('000000000000'))];
+        }""")
+        assert got == [True, 1, False]
+    finally:
+        s.stop()
+
+
+def test_a_server_that_hangs_is_reported(seeded, open_page):
+    """The page asks for some things before its code has loaded, and those had no time limit"""
+    page = open_page(seeded.url)
+    page.wait_for_selector("[data-card=AAPL] .live")
+    code = page.evaluate("""async () => {
+        const { api } = await import('/js/core/api.js');
+        window.early = { '/api/session': new Promise(() => {}) };
+        return Promise.race([api.get('/api/session', { timeout: 300 }).then(() => 'answered', (e) => e.code), new Promise((ok) => setTimeout(ok, 3000, 'hung'))]);
+    }""")
+    assert code == "timeout"

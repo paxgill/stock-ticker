@@ -7,6 +7,8 @@ export const S = {
   portfolio: [],
   trades: [],
   quotes: {},
+  first: {},            // price and change only, until the whole quotes are here. Never used for sums or saved.
+  firstAt: null,
   details: {},          // earnings, 52-week range, short interest, pre/after-hours
   suggestions: null,    // null = not loaded yet
   suggestionsAt: 0,
@@ -18,7 +20,8 @@ export const S = {
   tagFilter: null,
   alertEvents: [],
   triggered: new Set(),
-  lastQuotes: null,     // ms timestamp of the last good refresh
+  lastQuotes: null,     // ms timestamp of the oldest price on screen that isn't marked stale
+  saved: false,         // showing the server's saved prices until the first refresh is done
   marketSummary: null,
   provider: { provider: 'ok', message: null, last_success: null },
   session: { auth_required: false, authenticated: true },

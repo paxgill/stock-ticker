@@ -87,11 +87,13 @@ def build_chart(symbol: str, rng: str) -> dict | None:
         dates = bars.index
     volumes = bars["Volume"]
     return {
-        "symbol": symbol, "range": rng, "dates": labels,
+        "symbol": symbol, "range": rng, "currency": market.about(daily).currency, "dates": labels,
         "open": _list(bars["Open"]), "high": _list(bars["High"]), "low": _list(bars["Low"]), "close": _list(bars["Close"]),
         "volume": [int(v) for v in volumes], "avg_vol30": round(float(volumes.tail(30).mean())),
         **{f"ma{n}": _list(shown[n]) for n in AVERAGES},
         "ma_basis": "days", "interval": "hour" if rng == "1W" else "week" if days > 400 else "day",
         "annotations": crosses(closes, averages, dates), "convergence": convergence(closes, averages),
+        # The last bar's change by Yahoo's count, for the daily ranges
+        "day_pct": round(market.day_change(daily)[1], 2) if rng != "1W" and days <= 400 else None, "note": market.gap_note(daily),
         "stale": got.stale, "as_of": got.fetched_at.isoformat(),
     }

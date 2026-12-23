@@ -14,7 +14,7 @@ def steps(expiration):
     """(method, path, body). Ordered so each one has the data it needs."""
     return [
         ("GET", "/", None), ("GET", "/api/health", None), ("GET", "/api/session", None), ("POST", "/api/login", {}),
-        ("GET", "/api/validate/AAPL", None), ("POST", "/api/quote", {"tickers": ["AAPL"]}),
+        ("GET", "/api/validate/AAPL", None), ("POST", "/api/quote/first", {"tickers": ["AAPL", "ZZZZ"]}), ("POST", "/api/quote", {"tickers": ["AAPL"]}),
         ("POST", "/api/quote", {"tickers": ["AAPL", "NANN", "ZZZZ", "NEWCO"]}),
         ("POST", "/api/watchlist", {"symbol": "AAPL"}), ("POST", "/api/watchlist", {"symbol": "KO"}), ("PUT", "/api/watchlist/AAPL", {"tags": ["x"], "tier": "Core Hold"}),
         ("POST", "/api/watchlist/import", {"text": "MSFT, NVDA KO\nTSLA AMD NANN ZZZZ"}), ("GET", "/api/watchlist", None),
@@ -25,7 +25,7 @@ def steps(expiration):
         ("GET", "/api/chart/NANN", None), ("GET", "/api/market-summary", None), ("GET", "/api/heatmap", None),
         ("GET", "/api/news/AAPL", None), ("GET", "/api/surge-crash/AAPL?type=crash&n=3&period=6mo", None),
         ("GET", "/api/fundamentals/AAPL", None), ("GET", "/api/filings/AAPL", None), ("GET", "/api/data-status", None),
-        ("GET", "/api/suggestions", None), ("GET", "/api/suggestions/export/csv", None),
+        ("GET", "/api/suggestions", None), ("GET", "/api/evidence", None), ("GET", "/api/quote/saved", None), ("GET", "/api/suggestions/export/csv", None),
         ("GET", "/api/presets", None), ("GET", "/api/strategies/presets", None),
         ("POST", "/api/profiles", {"name": "Mine", "is_active": True}), ("GET", "/api/profiles", None),
         ("PUT", "/api/profiles/1", {"name": "Mine 2"}), ("POST", "/api/profiles/1/activate", {}),

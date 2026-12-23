@@ -90,7 +90,7 @@ def portfolio_summary():
         raise ApiError("Quotes have to be sent as an object.")
     positions = PortfolioPosition.query.all()
     value = invested = day_gain = 0.0
-    ranked, unpriced = [], []
+    ranked, unpriced, converted, unconverted = [], [], [], []
     for pos in positions:
         q = quotes.get(pos.symbol)
         q = q if isinstance(q, dict) else {}
@@ -99,10 +99,20 @@ def portfolio_summary():
             price = pos.cost_basis
             unpriced.append(pos.symbol)
         change = q.get("change")
-        now, cost = pos.shares * price, pos.shares * pos.cost_basis
+        # Both sides use today's rate. What the exchange rate did since you bought isn't known here.
+        rate = q.get("usd_rate")
+        if q.get("currency") not in (None, "USD"):
+            if not isinstance(rate, (int, float)) or isinstance(rate, bool):
+                rate = 1
+                unconverted.append(pos.symbol)
+            else:
+                converted.append(pos.symbol)
+        else:
+            rate = 1
+        now, cost = pos.shares * price * rate, pos.shares * pos.cost_basis * rate
         value += now
         invested += cost
-        day_gain += pos.shares * (change if isinstance(change, (int, float)) else 0)
+        day_gain += pos.shares * rate * (change if isinstance(change, (int, float)) else 0)
         ranked.append({"symbol": pos.symbol, "pnl_pct": (now - cost) / cost * 100 if cost else 0})
     ranked.sort(key=lambda r: -r["pnl_pct"])
     return jsonify({
@@ -111,7 +121,8 @@ def portfolio_summary():
         "best_performer": ranked[0] if ranked else None,
         # With one position the worst is the same as the best, so leave it out
         "worst_performer": ranked[-1] if len(ranked) >= 2 else None,
-        "unpriced": sorted(set(unpriced)),
+        "unpriced": sorted(set(unpriced)), "converted": sorted(set(converted)),
+        "unconverted": sorted(set(unconverted)),
     })
 
 
@@ -165,14 +176,25 @@ def risk():
     for p in PortfolioPosition.query.all():
         held[p.symbol] = held.get(p.symbol, 0) + p.shares
     bars = market.daily_many([*held, "SPY"], "2y", max_age=1800) if held else {}
-    values = {s: n * float(bars[s].value["Close"].iloc[-1]) if s in bars else 0.0 for s, n in held.items()}
     info = market.info_many([s for s in held if s in bars], max_age=24 * 3600, wait=12)
+    prices = {s: r.value for s, r in bars.items()}
+    money = {s: (info.get(s) or {}).get("currency") or market.about(b).currency for s, b in prices.items()}
+    rates = market.usd_rates(money.values())
+    unknown = sorted(s for s, c in money.items() if c != "USD" and c not in rates and s in held)
+    for s, c in money.items():
+        if c in rates:                      # in dollars, so the exchange rate counts as risk too
+            rate = rates[c].reindex(prices[s].index, method="ffill").bfill()
+            prices[s] = prices[s].assign(Close=prices[s]["Close"] * rate)
+    values = {s: n * float(prices[s]["Close"].iloc[-1]) if s in bars and s not in unknown else 0.0 for s, n in held.items()}
     sectors = {s: i.get("sector") or ("Fund" if i.get("quoteType") in ("ETF", "MUTUALFUND") else None) for s, i in info.items()}
-    out = portfolio_risk(values, {s: r.value for s, r in bars.items()}, bars["SPY"].value if "SPY" in bars else None, sectors)
-    foreign = sorted(s for s, i in info.items() if (i.get("currency") or "USD") != "USD")
+    out = portfolio_risk(values, {s: b for s, b in prices.items() if s not in unknown}, prices.get("SPY"), sectors,
+                         {s: market.closing_hour(b) for s, b in prices.items()})
+    foreign = sorted(s for s in held if money.get(s, "USD") in rates)
     if foreign:
-        out["warnings"].append(f"{', '.join(foreign)} {'is' if len(foreign) == 1 else 'are'} not priced in dollars, and there is no "
-                               "conversion here, so the total and every weight are off.")
+        out["warnings"].append(f"{', '.join(foreign)} {'is' if len(foreign) == 1 else 'are'} not priced in dollars, so "
+                               "everything here uses Yahoo's daily exchange rate.")
+    if unknown:
+        out["warnings"].append(f"There was no exchange rate for {', '.join(unknown)}.")
     if not held:
         out["warnings"].append("Add a position to see its risk.")
     return jsonify(out)

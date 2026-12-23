@@ -1,8 +1,9 @@
 import { api, download, seg } from '../core/api.js';
 import { $, html, on, render } from '../core/dom.js';
-import { S, emit, find, listen, loadPreferences } from '../core/state.js';
+import { S, emit, find, listen, loadPreferences, store } from '../core/state.js';
 import { ago, count, pct, plural } from '../core/format.js';
 import { busy, closeDialog, confirmDialog, dialog, loading, selectTab, tabs, toast } from '../core/ui.js';
+import { small } from '../core/charts.js';
 import { startAutoRefresh } from '../refresh.js';
 import { logout } from '../views/login.js';
 import './profile.js';
@@ -17,7 +18,7 @@ function pane(k) { tab = k; selectTab('set', k); render('#set-pane', { general, 
 
 const sel = (id, name, label, opts, cur) => html`<div class="setrow"><div><label for="${id}"><b>${label}</b></label></div><select id="${id}" data-change="setPref" data-pref="${name}" style="width:auto">${opts.map(([v, t]) => html`<option value="${v}" ${String(cur) === v ? 'selected' : ''}>${t}</option>`)}</select></div>`;
 const general = () => html`${sel('settings-interval', 'interval', 'Refresh prices every', [['60', '1 minute'], ['300', '5 minutes'], ['900', '15 minutes']], S.preferences.interval)}
-  ${sel('settings-density', 'density', 'Dashboard layout', [['compact', 'Cards'], ['expanded', 'Table']], S.preferences.density)}
+  ${sel('settings-density', 'density', 'Dashboard layout', [['compact', 'Cards'], ['expanded', 'List']], S.preferences.density)}
   <div class="setrow"><div><b>Theme</b><p>Ink navy or newsprint.</p></div><button type="button" class="btn" data-click="toggleTheme">Switch theme</button></div>
   <div class="setrow"><div><b>iPhone widget</b><p>A free home-screen widget through the Scriptable app.</p></div><button type="button" class="btn" data-click="openWidget">Set up</button></div>
   ${S.session.auth_required ? html`<div class="setrow"><div><b>Signed in</b><p>This copy has a password.</p></div><button type="button" class="btn" data-click="logout">Sign out</button></div>` : ''}`;
@@ -73,7 +74,7 @@ on('click', {
   },
 });
 on('change', {
-  setPref: async (el) => { const old = S.preferences[el.dataset.pref]; try { await api.put('/api/preferences', { [el.dataset.pref]: el.value }); S.preferences[el.dataset.pref] = el.value; startAutoRefresh(); emit('watchlist'); } catch (e) { el.value = old; toast(e.message, 'error'); } },
+  setPref: async (el) => { const old = S.preferences[el.dataset.pref]; try { await api.put('/api/preferences', { [el.dataset.pref]: el.value }); S.preferences[el.dataset.pref] = el.value; if (el.dataset.pref === 'density' && small()) store.set('pg_phone_view', el.value === 'expanded' ? 'list' : 'cards'); startAutoRefresh(); emit('watchlist'); } catch (e) { el.value = old; toast(e.message, 'error'); } },
   setAlert: async (el) => {
     const row = el.closest('.alert-row'), dir = $('select', row).value || null, price = Number($('input', row).value), note = $('#alert-note');
     if (dir && !(price > 0)) { note.textContent = `Enter a price for ${el.dataset.sym} to turn its alert on.`; return; }

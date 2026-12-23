@@ -1,18 +1,30 @@
 // Plotly wrapper: loads the vendored bundle on first use and redraws on theme change
 import { html, render } from './dom.js';
 
+const PLOTLY = document.documentElement.dataset.plotly || '/vendor/plotly/plotly-finance.min.js';
+// Fetches it ahead of the first chart without running it. Skipped if the browser is saving data.
+export function warmPlotly() {
+  if (window.Plotly || loader || navigator.connection?.saveData) return;
+  const l = document.createElement('link');
+  Object.assign(l, { rel: 'prefetch', as: 'script', href: PLOTLY });
+  document.head.append(l);
+}
+
 let loader = null;
 function plotly() {
   if (window.Plotly) return Promise.resolve(window.Plotly);
   loader ||= new Promise((ok, no) => {
     const s = document.createElement('script');
-    s.src = '/vendor/plotly/plotly-finance.min.js';
+    s.src = PLOTLY;
     s.onload = () => (window.Plotly ? ok(window.Plotly) : no(new Error('chart library')));
     s.onerror = () => { loader = null; s.remove(); no(new Error('chart library')); };
     document.head.append(s);
   });
   return loader;
 }
+
+// For when a chart is about to be asked for, so the library and the prices come at the same time
+export const readyPlotly = () => { plotly().catch(() => {}); };
 
 export function colors() {
   const cs = getComputedStyle(document.documentElement);

@@ -14,6 +14,7 @@ from flask.sessions import SecureCookieSessionInterface
 from werkzeug.exceptions import HTTPException
 from werkzeug.routing import IntegerConverter
 
+from .assets import Assets, shrink
 from .models import db
 from .validate import MAX_ID, ApiError
 
@@ -129,11 +130,14 @@ def register(app):
     app.json = SafeJSON(app)
     app.url_map.converters["int"] = RowId
     app.session_interface = Sessions()
+    app.extensions["assets"] = assets = Assets(app.static_folder)
+    app.view_functions["static"] = assets.send
     password = app.config["APP_PASSWORD"]
     # Built from the password so every worker agrees, and a new password logs everyone out
     app.secret_key = hashlib.scrypt(password.encode() or b"none", salt=b"pgstock-session", n=2 ** 14, r=8, p=1)
     app.config.update(SESSION_COOKIE_NAME="pgstock", SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
-                      PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+                      PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+                      SESSION_REFRESH_EACH_REQUEST=False)      # an answer still on its way would undo a logout
 
     @app.before_request
     def guard():
@@ -152,7 +156,7 @@ def register(app):
             resp.headers.setdefault("Cache-Control", "no-store")
         path = request.path.encode("unicode_escape").decode()      # a line break would fake a log entry
         log.info("%s %s -> %s", request.method, path, resp.status_code)
-        return resp
+        return shrink(resp)
 
     @app.errorhandler(ApiError)
     def api_error(e):
