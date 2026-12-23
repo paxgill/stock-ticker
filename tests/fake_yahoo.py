@@ -81,6 +81,9 @@ def trading_days(n=BARS):
     return days[~days.isin(_NYSE().holidays(days[0], days[-1]))][-n:]
 
 
+_late_close: dict = {}
+
+
 def prices(symbol):
     """Split-adjusted daily bars as Yahoo stores them, before dividend adjustment"""
     key = (symbol, market_date())
@@ -112,6 +115,10 @@ def prices(symbol):
         df.iloc[-5, df.columns.get_loc("volume")] = np.nan     # one field missing
         df.iloc[-1, df.columns.get_loc("close")] = np.nan      # today's bar half filled in
         df.iloc[-1, df.columns.get_loc("adjclose")] = np.nan
+    if symbol == "LATE":                                       # just after the close: only the
+        _late_close[key] = float(df["close"].iloc[-1])         # header has today's price
+        df = df.astype(float)
+        df.iloc[-1, [df.columns.get_loc(c) for c in ("close", "adjclose")]] = np.nan
     _cache[key] = df
     return df
 
@@ -174,14 +181,16 @@ def _chart(symbol, params):
         stamps = [_stamp(d.date()) for d in df.index]
     full = prices(symbol)["close"].dropna()
     today = market_date()
+    header_price = _late_close.get((symbol, today), float(full.iloc[-1]))
+    header_day = today if symbol == "LATE" else full.index[-1].date()
     period = {"timezone": "EST", "start": _stamp(today), "end": _stamp(today, 16, 0),
               "gmtoffset": -18000}
     meta = {
         "currency": "USD", "symbol": symbol, "exchangeName": "NMS", "fullExchangeName": "NasdaqGS",
         "instrumentType": "ETF" if symbol in ETFS else "EQUITY", "firstTradeDate": 345479400,
-        "regularMarketTime": _stamp(today, 16, 0), "hasPrePostMarketData": True,
+        "regularMarketTime": _stamp(header_day, 16, 0), "hasPrePostMarketData": True,
         "gmtoffset": -18000, "timezone": "EST", "exchangeTimezoneName": "America/New_York",
-        "regularMarketPrice": float(full.iloc[-1]), "chartPreviousClose": float(full.iloc[-2]),
+        "regularMarketPrice": header_price, "chartPreviousClose": float(full.iloc[-2]),
         "previousClose": float(full.iloc[-2]), "scale": 3, "priceHint": 2,
         "currentTradingPeriod": {"pre": period, "regular": period, "post": period},
         "tradingPeriods": [[period]], "dataGranularity": interval, "range": params.get("range", ""),

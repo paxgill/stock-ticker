@@ -272,7 +272,7 @@ def flatten_columns(df: pd.DataFrame, symbol: str) -> pd.DataFrame:
 def clean_bars(df: pd.DataFrame, symbol: str = "", intraday: bool = False) -> pd.DataFrame:
     """Adjusted Open/High/Low/Close, Volume, and CloseRaw (the price it really traded at).
 
-    Bars without a close are dropped. That's usually today's bar before Yahoo fills it in.
+    Bars without a close are dropped. fill_last_close has already filled in today's if it could.
     """
     df = flatten_columns(df, symbol)
     if df.empty or "Close" not in df.columns:
@@ -296,6 +296,36 @@ def clean_bars(df: pd.DataFrame, symbol: str = "", intraday: bool = False) -> pd
     return out[["Open", "High", "Low", "Close", "Volume", "CloseRaw"]].astype(float)
 
 
+def fill_last_close(df, meta):
+    """For a while after the close, Yahoo sends today's bar with a blank close, but the same
+    answer has the closing price in its header. Without this, yesterday's price looks like today's.
+    """
+    if df.empty or not hasattr(meta, "get") or not pd.isna(df["Close"].iloc[-1]):
+        return df
+    price, when = meta.get("regularMarketPrice"), meta.get("regularMarketTime")
+    try:
+        when = when if isinstance(when, pd.Timestamp) else pd.Timestamp(when, unit="s", tz="UTC")
+        day = when.tz_convert(df.index.tz).date() if df.index.tz is not None else when.date()
+        price = float(price)
+    except (TypeError, ValueError):
+        return df
+    if day != df.index[-1].date() or not 0 < price < float("inf"):
+        return df
+    df = df.copy()
+    for col in ("Close", "Adj Close"):
+        if col in df.columns:
+            df.loc[df.index[-1], col] = price
+    return df
+
+
+def _daily_bars(symbol, span):
+    ticker = yf.Ticker(symbol)
+    df = ticker.history(period=span, interval="1d", auto_adjust=False, actions=False)
+    if not df.empty and "Close" in df.columns and pd.isna(df["Close"].iloc[-1]):
+        df = fill_last_close(df, ticker.history_metadata)
+    return clean_bars(df, symbol)
+
+
 def _slice(df, span):
     return df[df.index >= df.index[-1] - pd.Timedelta(days=SPAN_DAYS[span])]
 
@@ -312,8 +342,7 @@ def daily_many(symbols, span="2y", max_age=300, wait=WAIT) -> dict:
                     out[s] = Result(_slice(hit.value, span), hit.fetched_at)
                     break
         else:
-            jobs[("daily", s, span)] = lambda s=s: clean_bars(
-                yf.Ticker(s).history(period=span, interval="1d", auto_adjust=False, actions=False), s)
+            jobs[("daily", s, span)] = lambda s=s: _daily_bars(s, span)
     out.update({k[1]: r for k, r in fetch_many(jobs, max_age, wait).items()})
     return out
 

@@ -32,6 +32,28 @@ def test_download_shapes_are_understood(group_by):
     assert market.clean_bars(df, "AAPL")["Close"].notna().all()
 
 
+def test_todays_close_comes_from_the_header_when_the_bar_is_blank(client):
+    # Seen live an hour after the close: yesterday's price and change were shown as today's
+    raw = fake_yahoo.prices("LATE")
+    assert np.isnan(raw["close"].iloc[-1])
+    today, before = fake_yahoo._late_close[("LATE", fake_yahoo.market_date())], raw["close"].iloc[-2]
+    q = client.post("/api/quote", json={"tickers": ["LATE"]}).json["LATE"]
+    assert q["price"] == pytest.approx(today, abs=0.01)
+    assert q["pct_change"] == pytest.approx((today / before - 1) * 100, abs=0.01)
+    assert q["last_trade"] == raw.index[-1].date().isoformat()
+
+
+@pytest.mark.parametrize("meta", [
+    None, {}, {"regularMarketPrice": 9.0}, {"regularMarketPrice": float("nan"), "regularMarketTime": 1797973201},
+    {"regularMarketPrice": 9.0, "regularMarketTime": 1797886801}])      # that last one is the day before
+def test_a_header_that_does_not_match_is_not_used(meta):
+    days = pd.DatetimeIndex(["2026-12-21", "2026-12-22"], tz="America/New_York")
+    df = pd.DataFrame({"Close": [10.0, np.nan], "Adj Close": [10.0, np.nan]}, index=days)
+    assert market.fill_last_close(df, meta)["Close"].isna().iloc[-1]
+    good = market.fill_last_close(df, {"regularMarketPrice": 9.0, "regularMarketTime": 1797973201})
+    assert good["Close"].iloc[-1] == 9.0
+
+
 def test_gaps_are_cleaned():
     b = market.daily("NANN", "1y")
     assert b.notna().all().all() and (b["Close"] > 0).all()
