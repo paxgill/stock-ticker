@@ -1,8 +1,8 @@
 from flask import Blueprint, jsonify
 
-from .. import validate
+from .. import evidence, validate
 from ..models import AnalysisProfile, db
-from ..presets import DEFAULT_PROFILE, PRESETS, STRATEGY_PRESETS, preset_to_profile
+from ..presets import DEFAULT_PROFILE, PRESETS, SCORES_LIKE, STRATEGY_PRESETS, preset_to_profile
 from ..validate import ApiError
 
 bp = Blueprint("profiles", __name__)
@@ -15,6 +15,12 @@ def _get(pid):
     return p
 
 
+def _preset_key(d):
+    """The research preset these settings came from. One of them has rules of its own."""
+    key = d.get("preset_key")
+    return validate.choice(key, tuple(PRESETS), "Preset") if key else None
+
+
 def _activate(profile):
     AnalysisProfile.query.update({"is_active": False})
     profile.is_active = True
@@ -22,7 +28,8 @@ def _activate(profile):
 
 @bp.get("/api/strategies/presets")
 def strategy_presets():
-    return jsonify({"strategies": STRATEGY_PRESETS})
+    return jsonify({"note": evidence.NONE_BETTER, "strategies": [
+        {**p, "tested": evidence.of_preset(p["name"]), "like": SCORES_LIKE.get(p["name"])} for p in STRATEGY_PRESETS]})
 
 
 @bp.get("/api/presets")
@@ -33,18 +40,20 @@ def research_presets():
         "weights": {"trend": p["ma_weight"], "momentum": p["momentum_weight"],
                     "volume_flow": p["volume_weight"], "oscillator": p["rsi_weight"]},
         "requires_fundamentals": p.get("requires_fundamentals", False),
+        "settings": preset_to_profile(p["key"]), "tested": evidence.of_preset(p["key"]),
+        "like": PRESETS.get(SCORES_LIKE.get(p["key"]), {}).get("name") or SCORES_LIKE.get(p["key"]),
     } for p in PRESETS.values()])
 
 
 @bp.get("/api/profiles")
 def get_profiles():
-    return jsonify([p.to_dict() for p in AnalysisProfile.query.order_by(AnalysisProfile.created_at, AnalysisProfile.id).all()])
+    return jsonify([{**p.to_dict(), "tested": evidence.of_profile(p.to_dict())} for p in AnalysisProfile.query.order_by(AnalysisProfile.created_at, AnalysisProfile.id).all()])
 
 
 @bp.post("/api/profiles")
 def create():
     d = validate.body()
-    profile = AnalysisProfile(**validate.profile_fields(d, {"name": "New Profile", **DEFAULT_PROFILE}), is_active=False)
+    profile = AnalysisProfile(**validate.profile_fields(d, {"name": "New Profile", **DEFAULT_PROFILE}), preset_key=_preset_key(d), is_active=False)
     if validate.flag(d.get("is_active")):
         _activate(profile)
     db.session.add(profile)
@@ -57,6 +66,8 @@ def update(pid):
     profile = _get(pid)
     for k, v in validate.profile_fields(validate.body(), profile.to_dict()).items():
         setattr(profile, k, v)
+    if "preset_key" in validate.body():
+        profile.preset_key = _preset_key(validate.body())
     db.session.commit()
     return jsonify(profile.to_dict())
 

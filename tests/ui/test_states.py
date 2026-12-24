@@ -124,7 +124,7 @@ def test_hostile_text_from_the_server_stays_text(seeded, open_page, payload):
 
 def test_hostile_text_saved_by_the_user(seeded, open_page):
     for p in PAYLOADS:
-        seeded.call("PUT", "/api/watchlist/AAPL", {"tags": [p.replace(",", ""), "dad's pick"], "notes": p})
+        seeded.call("PUT", "/api/watchlist/AAPL", {"tags": [p.replace(",", ""), "don't sell"], "notes": p})
         page = open_page(seeded.url)
         page.wait_for_selector("[data-card=AAPL] .live")
         page.locator(".strip .tag").first.click()

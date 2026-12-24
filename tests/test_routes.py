@@ -86,7 +86,7 @@ def test_import(client):
 def test_tags(client):
     client.post("/api/watchlist", json={"symbol": "MSFT", "name": "Microsoft"})
     assert client.put("/api/watchlist/MSFT", json={"tags": ["core", "tech"]}).json["tags"] == ["core", "tech"]
-    assert client.put("/api/watchlist/MSFT", json={"tags": ["dad's pick", "a,b"]}).json["tags"] == ["dad's pick", "a b"]
+    assert client.put("/api/watchlist/MSFT", json={"tags": ["don't sell", "a,b"]}).json["tags"] == ["don't sell", "a b"]
 
 
 # Profiles

@@ -10,13 +10,20 @@ import { QUIZ_QUESTIONS, matchList, rankPresets, runQuiz } from './quiz.js';
 const W = [['ma_weight', 'Trend'], ['volume_weight', 'Volume'], ['rsi_weight', 'RSI'], ['momentum_weight', 'Momentum']];
 const DEF = { name: 'My Profile', risk_tolerance: 'Moderate', horizon: 'Swing', ma_weight: 0.25, volume_weight: 0.25, rsi_weight: 0.25, momentum_weight: 0.25, rsi_overbought: 70, rsi_oversold: 30, max_trades_per_day: 3, volume_spike_threshold: 1.5, momentum_days: 10 };
 
+// The picker's own presets and the ones from research. Two pairs differ only in capitals, so say which is which.
+function allPresets() {
+  const own = S.strategyPresets, taken = new Set(own.map((x) => x.name.toLowerCase()));
+  return [...own, ...S.researchPresets.map((x) => ({ ...x.settings, ...x, name: taken.has(x.name.toLowerCase()) ? `${x.name} (research)` : x.name, type: 'Research', description: x.believes }))];
+}
+export const NONE_BETTER = 'No preset was reliably better than another.';
+
 export function profileFields(profile) {
   const p = { ...DEF, ...profile };
-  const types = [...new Set(S.strategyPresets.map((x) => x.type))];
   const radios = (name, list) => list.map((v) => html`<label class="pill"><input type="radio" name="${name}" value="${v}" ${p[name] === v ? 'checked' : ''}>${v}</label>`);
   const num = (id, label, min, max, step = 1) => html`<div class="field"><label for="pf-${id}">${label}</label><input id="pf-${id}" name="${id}" type="number" min="${min}" max="${max}" step="${step}" required value="${p[id]}"></div>`;
-  return html`<div class="field"><label for="pf-preset">Start from a preset</label><select id="pf-preset" data-change="pfPreset"><option value="">Set it myself</option>${types.map((t) => html`<optgroup label="${t}">${S.strategyPresets.filter((x) => x.type === t).map((x) => html`<option>${x.name}</option>`)}</optgroup>`)}</select>
-      <p class="fine">Not sure? <button type="button" class="link" data-click="pfQuiz">Answer five questions</button></p></div><div id="pf-info"></div>
+  return html`<div class="field"><label for="pf-preset">Start from a preset</label><select id="pf-preset" data-change="pfPreset"><option value="">Set it myself</option>${[['Short list', (x) => !x.like], ['More', (x) => x.like]].map(([label, ok]) => html`<optgroup label="${label}">${allPresets().filter(ok).map((x) => html`<option>${x.name}</option>`)}</optgroup>`)}</select><input type="hidden" name="preset_key" value="${p.preset_key || ''}">
+      <p class="fine">The short list has one of each kind. Those under More score almost like one of them. How they did in the test played no part.</p>
+      <p class="fine">Not sure? <button type="button" class="link" data-click="pfQuiz">Answer five questions</button> about how you like to trade.</p></div><div id="pf-info"></div>
     <div class="field"><label for="pf-name">Profile name</label><input id="pf-name" name="name" required maxlength="100" value="${p.name}"></div>
     <fieldset class="pills"><legend>How much risk suits you</legend>${radios('risk_tolerance', ['Conservative', 'Moderate', 'Aggressive'])}</fieldset>
     <fieldset class="pills"><legend>How long you usually hold</legend>${radios('horizon', ['Short-term', 'Swing', 'Long-term'])}</fieldset>
@@ -27,6 +34,7 @@ export function readProfile(form) {
   const v = formValues(form), out = {};
   for (const k of Object.keys(DEF)) out[k] = v[k];
   W.forEach(([k]) => { out[k] = v[k] / 100; });
+  out.preset_key = v.preset_key || null;
   return out;
 }
 
@@ -39,20 +47,21 @@ function rebalance(el) {
   W.forEach(([k]) => { $(`#pf-${k}-v`).textContent = `${form.elements[k].value}%`; });
 }
 function applyPreset(name) {
-  const p = S.strategyPresets.find((x) => x.name === name), form = $('#pf-preset')?.form;
+  const p = allPresets().find((x) => x.name === name), form = $('#pf-preset')?.form;
   if (!form) return;
   $('#pf-preset').value = p ? name : '';
   $('#pf-weights').disabled = !!p;
+  form.elements.preset_key.value = p?.key || '';
   if (!p) { $('#pf-info').replaceChildren(); return; }
   W.forEach(([k]) => { form.elements[k].value = Math.round(p[k] * 100); $(`#pf-${k}-v`).textContent = `${Math.round(p[k] * 100)}%`; });
   ['rsi_overbought', 'rsi_oversold', 'max_trades_per_day', 'volume_spike_threshold', 'momentum_days'].forEach((k) => { form.elements[k].value = p[k]; });
   $$('[name=risk_tolerance], [name=horizon]', form).forEach((r) => { r.checked = r.value === p[r.name]; });
   if (['My Profile', 'New profile', ''].includes(form.elements.name.value)) form.elements.name.value = name;
-  render('#pf-info', html`<div class="preset"><b>${p.name}</b> <span class="tag">${p.type}</span> <span class="tag">${p.complexity}</span><p>${p.description}</p><p><button type="button" class="btn btn-s" data-click="pfCustom">Customize</button> <span class="fine">The sliders are locked to the preset until you do.</span></p></div>`);
+  render('#pf-info', html`<div class="preset"><b>${p.name}</b> <span class="tag">${p.type}</span> ${p.complexity ? html`<span class="tag">${p.complexity}</span>` : ''}<p>${p.description}</p><p class="fine">${p.tested?.text} ${NONE_BETTER}${p.like ? ` Its scores are almost the same as ${p.like}'s.` : ''}</p><p><button type="button" class="btn btn-s" data-click="pfCustom">Customize</button> <span class="fine">The sliders are locked to the preset until you do.</span></p></div>`);
 }
 export function openStrategyQuiz(onPick) {
   const start = () => runQuiz($('#quiz-host'), QUIZ_QUESTIONS, (a) => {
-    render('#quiz-host', S.strategyPresets.length ? html`<p>The three presets closest to your answers.</p>${matchList(rankPresets(a).slice(0, 3).map((r) => ({ ...S.strategyPresets.find((p) => p.name === r.name), ...r })), (r) => html`<button type="button" class="btn btn-main" data-pick="${r.name}">Load this preset</button>`)}<div class="dlg-foot"><button type="button" class="btn" data-again="1">Take it again</button><button type="button" class="btn" data-click="closeDialog">Close</button></div>` : html`<p>The presets could not be loaded. Reload the page and try again.</p>`);
+    render('#quiz-host', S.strategyPresets.length ? html`<p>The three presets closest to your answers. That is about how you like to trade, not about better results. ${NONE_BETTER}</p>${matchList(rankPresets(a).slice(0, 3).map((r) => ({ ...S.strategyPresets.find((p) => p.name === r.name), ...r })), (r) => html`<button type="button" class="btn btn-main" data-pick="${r.name}">Load this preset</button>`)}<div class="dlg-foot"><button type="button" class="btn" data-again="1">Take it again</button><button type="button" class="btn" data-click="closeDialog">Close</button></div>` : html`<p>The presets could not be loaded. Reload the page and try again.</p>`);
     $$('[data-pick]', $('#quiz-host')).forEach((b) => { b.onclick = () => { closeDialog('strategy-quiz'); onPick(b.dataset.pick); }; });
     const again = $('[data-again]', $('#quiz-host'));
     if (again) again.onclick = start;

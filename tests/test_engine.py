@@ -77,7 +77,7 @@ def test_mean_reversion_preset_uses_rsi2_and_the_200_day_gate():
 
 
 def test_presets_make_no_performance_claims():
-    assert {p["expected_return"] for p in STRATEGY_PRESETS} == {"Not tested"}
+    assert not any("expected_return" in p for p in STRATEGY_PRESETS)
     assert "Requires a fundamental screen" not in PRESETS["quality_value"]["believes"]
     assert "penalize" not in PRESETS["low_vol_income"]["believes"]
 

@@ -11,7 +11,6 @@ from ..basket import run_basket
 from ..history import active_profile, benchmark_prices, closed_bars, refresh_prices, resolve_profile
 from ..models import SignalSnapshot, WatchlistItem, db
 from ..narratives import generate_trade_description
-from ..presets import DEFAULT_PROFILE
 from ..signals import DISCLAIMER, analyze_many
 from ..validate import ApiError
 from .journal import csv_response
@@ -23,8 +22,7 @@ bp = Blueprint("research", __name__)
 def watchlist_signals(items) -> list:
     """The engine's result for each ticker, BUY first, then HOLD, then SELL"""
     profile = active_profile()
-    tested = all(profile.get(k) == v for k, v in DEFAULT_PROFILE.items() if k not in ("horizon", "max_trades_per_day")) \
-        and not profile.get("preset_key")
+    tested = (evidence.of_profile(profile) or {}).get("preset") == "Classic Balanced"      # the scores were counted for that one
     got = market.daily_many([i.symbol for i in items], "2y")
     out = []
     items = [i for i in items if i.symbol in got]

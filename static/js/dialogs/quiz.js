@@ -65,4 +65,4 @@ export function rankOptions([q1, q2, q3, q4, q5, q6, q7]) {
     return { ...s, score: raw, match: Math.min(99, Math.round(raw * 100)) };
   }).sort((a, b) => b.match - a.match || b.score - a.score);
 }
-export const matchList = (list, button) => html`${list.map((r) => html`<article class="match"><header><h3>${r.name}</h3><span class="tag">${r.type}</span>${r.risk_type ? riskTag(r) : r.complexity ? html`<span class="tag">${r.complexity}</span>` : ''}<span class="fig">${r.match}% match</span></header><p>${r.description}</p>${button(r)}</article>`)}`;
+export const matchList = (list, button) => html`${list.map((r) => html`<article class="match"><header><h3>${r.name}</h3><span class="tag">${r.type}</span>${r.risk_type ? riskTag(r) : r.complexity ? html`<span class="tag">${r.complexity}</span>` : ''}<span class="fine">Fits ${r.match}% of your answers</span></header><p>${r.description}</p>${r.tested ? html`<p class="fine">${r.tested.text}</p>` : ''}${button(r)}</article>`)}`;

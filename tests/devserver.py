@@ -25,7 +25,7 @@ parser.add_argument("--empty", action="store_true", help="start with no data, fo
 
 
 def seed(client):
-    for sym, tags in [("AAPL", ["core"]), ("MSFT", ["core"]), ("NVDA", ["ai"]), ("TSLA", ["dad's pick"]),
+    for sym, tags in [("AAPL", ["core"]), ("MSFT", ["core"]), ("NVDA", ["ai"]), ("TSLA", ["cars"]),
                       ("AMD", ["ai"]), ("KO", []), ("F", []), ("JPM", [])]:
         client.post("/api/watchlist", json={"symbol": sym, "name": sym})
         client.put(f"/api/watchlist/{sym}", json={"tags": tags})

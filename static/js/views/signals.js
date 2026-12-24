@@ -10,10 +10,15 @@ import { openLogTrade } from '../dialogs/trade.js';
 import { openSizing } from '../dialogs/sizing.js';
 import { openTimeMachine } from '../dialogs/timemachine.js';
 
+// What the test says about the settings in use. The defaults are the first preset.
+function tested() {
+  const p = S.activeProfile, t = p ? p.tested : S.strategyPresets[0]?.tested;
+  return html`A score describes the chart. It does not tell you what comes next. ${!p ? 'You are using the default settings. ' : t ? `Your settings are the ${t.preset} preset. ` : ''}${t ? `${t.text} No preset was reliably better than another.` : p ? 'Your own settings have not been tested. The presets were, and none had a measurable edge over the next 20 days.' : 'In a test on 435 US stocks none of the presets had a measurable edge over the next 20 days.'}`;
+}
 export function show(el) {
   render(el, html`<header class="page-head"><div><h1>Signals</h1><p>What a fixed set of rules says about each stock on your watchlist, using the <b id="signals-profile-name">${S.activeProfile?.name || 'default'}</b> profile. <button type="button" class="link no-print" data-click="openSettings" data-tab="profiles">Change profile</button></p></div>
     <div class="row no-print"><button type="button" class="btn" data-click="signalsRefresh">${icon('refresh', 16)} Refresh</button><button type="button" class="btn" data-click="signalsCsv">${icon('download', 16)} CSV</button><button type="button" class="btn" data-click="signalsPrint">${icon('print', 16)} Print or PDF</button></div></header>
-    <p class="notice">A score describes the chart. It does not tell you what comes next: in a test on 435 US stocks from 2019 to 2026, the default settings had no measurable edge over the next 20 days.</p>
+    <p class="notice" id="signals-tested">${tested()}</p>
     <details class="more" data-toggle-evidence style="margin:12px 0 24px"><summary>What happened after past scores</summary><div id="signals-evidence" style="margin-top:12px"></div></details>
     <div id="signals-content"></div>
     <p class="disclaimer">These signals come from a rule-based algorithm using your settings. They are not financial advice, and the scoreboard shows how often they have been right. Do your own research before trading.</p>`);
@@ -27,7 +32,8 @@ async function evidence() {
   try {
     const e = await api.get('/api/evidence');
     if (!$('#signals-evidence')) return;
-    render('#signals-evidence', html`<p>${e.summary}</p><div class="scroll-x"><table class="tbl" style="margin-top:12px"><thead><tr><th scope="col" class="l">Score</th><th scope="col">Went up</th><th scope="col">Plausible range</th><th scope="col">Against all stocks</th><th scope="col">Plausible range</th><th scope="col">Stock-days</th></tr></thead>
+    const mine = S.activeProfile, other = mine && mine.tested?.preset !== 'Classic Balanced';
+    render('#signals-evidence', html`${other ? html`<p><b>This table is for the default settings, not for ${mine.name}.</b></p>` : ''}<p>${e.summary}</p><div class="scroll-x"><table class="tbl" style="margin-top:12px"><thead><tr><th scope="col" class="l">Score</th><th scope="col">Went up</th><th scope="col">Plausible range</th><th scope="col">Against all stocks</th><th scope="col">Plausible range</th><th scope="col">Stock-days</th></tr></thead>
       <tbody>${e.scores.map((b) => html`<tr><td class="l">${b.from} to ${b.to}</td><td>${pct(b.up, 0)}</td><td>${pct(b.up_low, 0)} to ${pct(b.up_high, 0)}</td><td>${signedPct(b.edge)}</td><td>${signedPct(b.edge_low)} to ${signedPct(b.edge_high)}</td><td>${count(b.n)}</td></tr>`)}</tbody></table></div>
       <p class="fine" style="margin-top:8px">${e.days} trading days after each score, default settings, before costs. Any stock on any day went up ${pct(e.went_up, 0)} of the time. ${e.caution}</p>`);
   } catch (e) { if ($('#signals-evidence')) render('#signals-evidence', failed(e)); }

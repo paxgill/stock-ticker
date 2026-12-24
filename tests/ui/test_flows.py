@@ -51,7 +51,7 @@ def test_old_browser_data_moves_into_the_database(empty, open_page):
 def test_dashboard_card_tags_and_undo(seeded, open_page):
     page = open_page(seeded.url)
     page.wait_for_selector("[data-card=AAPL] .live")
-    page.click(".strip [data-tag=\"dad's pick\"]")
+    page.click(".strip [data-tag=\"don't sell\"]")
     assert page.locator("[data-card]").count() == 1
     page.click("text=Show all")
     page.wait_for_selector("[data-card=AAPL] .sig")
@@ -59,7 +59,7 @@ def test_dashboard_card_tags_and_undo(seeded, open_page):
     page.wait_for_selector("[data-card=AAPL]", state="detached")
     page.click("#toasts >> text=Undo")
     page.wait_for_selector("[data-card=AAPL]")
-    assert next(t for t in seeded.get("/api/watchlist") if t["symbol"] == "AAPL")["tags"] == ["core", "dad's pick"]
+    assert next(t for t in seeded.get("/api/watchlist") if t["symbol"] == "AAPL")["tags"] == ["core", "don't sell"]
 
 
 def test_shortcuts(seeded, open_page):

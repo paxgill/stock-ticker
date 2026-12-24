@@ -89,7 +89,7 @@ def empty(server):
 def seeded(empty):
     s = empty
     s.call("POST", "/api/watchlist/import", {"text": "AAPL MSFT NVDA TSLA KO"})
-    s.call("PUT", "/api/watchlist/AAPL", {"tags": ["core", "dad's pick"], "notes": "hello", "alert_direction": "above", "alert_price": 100})
+    s.call("PUT", "/api/watchlist/AAPL", {"tags": ["core", "don't sell"], "notes": "hello", "alert_direction": "above", "alert_price": 100})
     s.call("POST", "/api/profiles", {"name": "Mine", "is_active": True})
     for sym, sh, cost in (("AAPL", 10, 150), ("NVDA", 20, 90), ("KO", 40, 66)):
         s.call("POST", "/api/portfolio", {"symbol": sym, "shares": sh, "cost_basis": cost, "date_acquired": "2026-01-05"})

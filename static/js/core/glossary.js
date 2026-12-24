@@ -3,9 +3,9 @@ import { html, on } from './dom.js';
 
 const DEFS = {
   rsi: ['RSI', 'Relative Strength Index. How one-sided the last 14 days of moves were, from 0 to 100. Under 30 is often called oversold, over 70 overbought. In a strong trend it can stay there for weeks.'],
-  ma20: ['MA20', 'The average closing price of the last 20 days. Price above it means the last few weeks have been going up.'],
-  ma50: ['MA50', 'The average closing price of the last 50 days, a common yardstick for the medium-term trend. Older prices are lowered by the dividends paid since, so it can sit a little under what other sites show.'],
-  ma200: ['MA200', 'The average closing price of the last 200 days, a common yardstick for the long-term trend.'],
+  ma20: ['MA20', 'The average closing price of the last 20 days. Price above it means the last few weeks have been going up. Prices are adjusted for dividends, meaning older ones are lowered by what has been paid out since, so other sites may show a slightly higher number.'],
+  ma50: ['MA50', 'The average closing price of the last 50 days, a common yardstick for the medium-term trend. Prices are adjusted for dividends, meaning older ones are lowered by what has been paid out since, so other sites may show a slightly higher number.'],
+  ma200: ['MA200', 'The average closing price of the last 200 days, a common yardstick for the long-term trend. Prices are adjusted for dividends, meaning older ones are lowered by what has been paid out since, so other sites may show a slightly higher number. The gap is largest here.'],
   rvol: ['Relative volume', 'Today\u2019s trading volume divided by the usual volume. During the day, today is scaled up to a full day first. 2× means twice as busy as normal.'],
   volume: ['Volume', 'How many shares changed hands today.'],
   range52: ['52-week range', 'Where the price sits between its lowest and highest price of the past year.'],
